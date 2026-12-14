@@ -106,9 +106,11 @@ chk(pushes.slice(a).some((p) => p.token === PTK) && nrows.length >= 1 && nrows[0
 // ── 보관 ──
 const mid = rows('SELECT COUNT(*) n FROM lbs')[0].n;
 NOW += 100 * DAY;
+DB._db.prepare('UPDATE devices SET ls=?').run(NOW);          // s542: 시계를 크게 넘겼다 — 기기는 계속 쓰는 중(30일 안 쓴 연결 정리에 걸리지 않게)
 await mod.scheduled({}, env, ctx); await flush();
 chk(rows('SELECT COUNT(*) n FROM lbs')[0].n >= mid, '100일 뒤에도 제공 기록은 남아 있다(6개월 이상 보관)');
 NOW += 120 * DAY;
+DB._db.prepare('UPDATE devices SET ls=?').run(NOW);          // s542: 시계를 크게 넘겼다 — 기기는 계속 쓰는 중(30일 안 쓴 연결 정리에 걸리지 않게)
 await mod.scheduled({}, env, ctx); await flush();
 chk(rows('SELECT COUNT(*) n FROM lbs WHERE t < ?', NOW - 200 * DAY)[0].n === 0, '200일이 지난 제공 기록은 크론이 지운다');
 

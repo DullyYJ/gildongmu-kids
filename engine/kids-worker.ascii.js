@@ -8,6 +8,7 @@
 // \uc7a5\uc18c(places): \ubd80\ubaa8\uac00 \uc815\ud55c '\uadf8 \uc694\uc77c \u00b7 \uadf8 \uc2dc\uac01\uae4c\uc9c0 \uac00 \uc788\uc5b4\uc57c \ud558\ub294 \uacf3'. \uc2dc\uac01 30\ubd84 \uc804\uc5d0 \uac00\uc871\uad6c\uc131\uc6d0\uc5d0\uac8c \uc54c\ub9bc(trip 'due') ->
 //   \uac00\uc871\uad6c\uc131\uc6d0 [\ud655\uc778](\uadf8\ub0e5 \ub054 'seen') / [\ucd9c\ubc1c]('go') -> \ub0a8\uc740 \uac70\ub9ac \uc54c\uc57d -> \ub3c4\ucc29\uc810 100m \uc548\uc5d0\uc11c [\ub3c4\ucc29 \ud655\uc778] -> 'done' + 10 \uae38\ub3d9\ubb34\ud3ec\uc778\ud2b8.
 // \uc2e4\uc2dc\uac04: \ubaa8\ub4e0 \ubc14\ub01c\uc740 rev(cid) \ub97c \uc62c\ub9ac\uace0, \uc571\uc740 /c/wait \u00b7 /p/wait \ub85c '\ubc14\ub014 \ub54c\uae4c\uc9c0' \ubd99\ub4e4\uc5b4 \ub450\uc5c8\ub2e4\uac00 \uace7\ubc14\ub85c \uc0c8 \ud654\uba74\uc744 \ubc1b\ub294\ub2e4(0.6\ucd08 \uc548).
+const SEEN_GAP = 6 * 3600000, GONE_MS = 30 * 86400000;
 const DAY = 86400000, KST = 9 * 3600000, CHAT_KEEP = 7 * DAY, PAIR_TTL = 10 * 60000, MAX_PARENTS = 4, MAX_TXT = 300, MAX_CHAT = 300, MAX_QUEST = 100, MAX_PT = 5, MAX_PLACES = 12, MAX_CHEER = 20, CHEER_LEN = 40;
 const LEAD = 30 * 60000, STAY = 120 * 60000, PROMPT_AFTER = 60 * 60000, ARR_M = 100, ARR_AUTO_M = 50, HERE_M = 150, LOC_FRESH = 90000, ARRIVE_PT = 10, WAIT_MS = 15000, WAIT_STEP = 600, HUB_SLICE = 5000;
 const KEYS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -475,6 +476,8 @@ async function notifyParents(env, DB, cid, mk, all) {      // all: \ubc95\uc815\
   await pushRows(env, DB, rs.map((r) => ({ id: r.id, ft: r.ft, data: Object.assign({ cid }, mk(r.nm || '')) })));
 }
 const who = (nm) => (nm ? ga(nm) : '\uac00\uc871\uad6c\uc131\uc6d0\uc774');
+/** s542: \uac00\uc871\uad6c\uc131\uc6d0 \uc571\uc5d0 \ubcf4\uc5ec \uc904 \ubd80\ubaa8 \ud45c\uc2dc \ud0a4(\uae30\uae30 \uc544\uc774\ub514\ub294 \ub0b4\ubcf4\ub0b4\uc9c0 \uc54a\ub294\ub2e4). */
+async function famKey(pid) { return (await sha('fam:' + pid)).slice(0, 12); }
 /** \uc9c0\uae08 \uc54c\ub9bc\uc744 \uc2e4\uc81c\ub85c \ubc1b\uc744 \uc218 \uc788\ub294 \ubd80\ubaa8 \uc218(notifyParents \uc640 \uac19\uc740 \uc870\uac74) \u2014 0 \uc774\uba74 \uac00\uc871\uad6c\uc131\uc6d0 \uc571\uc5d0 "\uc54c\ub9bc\uc774 \uac00\uc9c0 \uc54a\uc544\uc694" \ub77c\uace0 \uc54c\ub824 \uc900\ub2e4. */
 async function pushable(DB, cid, all) {
   const r = all
@@ -628,10 +631,35 @@ async function safetyCron(env, DB, now, fetchFn) {
 /** 1\ubd84\ub9c8\ub2e4(\ud06c\ub860): \uc2dc\uac01\uc774 \ub418\uc5b4 \uc0dd\uae30\ub294 \uc77c \u2014 30\ubd84 \uc804 \uc54c\ub9bc(\uac00\uc871\uad6c\uc131\uc6d0) \u00b7 \uc57d\uc18d \uc2dc\uac01\uc774 \uc9c0\ub098\ub3c4 \ub3c4\ucc29\ud558\uc9c0 \uc54a\uc74c(\ubd80\ubaa8) */
 /** \uc624\ub798 \uc313\uc544 \ub450\uc9c0 \uc54a\ub294\ub2e4(\uac1c\uc778\uc815\ubcf4): \uc9c0\ub09c \uacbd\ub85c 7\uc77c \u00b7 \uba38\ubb38 \uacf3 30\uc77c \u00b7 \ub3c4\ucc29/\ucd9c\ubc1c \uc54c\ub9bc \uc2dc\uac01 \ud558\ub8e8. 10\ubd84\uc5d0 \ud55c \ubc88\ub9cc \ub3c8\ub2e4. */
 let prunedOldAt = 0;
+/** s542: \uc5f0\uacb0\uc774 \ud558\ub098\ub3c4 \ub0a8\uc9c0 \uc54a\uc740 \uac00\uc871\uad6c\uc131\uc6d0\uc758 \uac00\uc871 \uae30\ub85d\uc744 \ubaa8\ub450 \uc9c0\uc6b4\ub2e4 \u2014 \uc704\uce58 \u00b7 \uc9c0\ub09c \uae38 \u00b7 \uc7a5\uc18c \u00b7 \ud638\ucd9c \u00b7 \ub300\ud654 \u00b7 \ubbf8\uc158 \u00b7 \uc751\uc6d0.
+ *  \ub3d9\uc758 \ud654\uba74\uc758 '\uc5f0\uacb0\uc744 \ub04a\uc73c\uba74 \ubc14\ub85c \ubaa8\ub450 \uc9c0\uc6cc\uc838\uc694' \uadf8\ub300\ub85c. \uc0c8\ub85c \uc5f0\uacb0\ud55c \uac00\uc871\uc774 \uc608\uc804 \uac00\uc871\uc758 \ub300\ud654 \u00b7 \ubbf8\uc158\uc744 \ubcf4\uc9c0 \uc54a\ub294\ub2e4.
+ *  \uac00\uc871\uad6c\uc131\uc6d0 \uc790\uc2e0\uc758 \uac83(\ubcc4 \u00b7 \uafb8\ubbfc \ubaa8\uc2b5)\uc740 \ub0a8\uae34\ub2e4. */
+function wipeStmts(DB, cid) {
+  return ['loc', 'locs', 'routes', 'rtst', 'cst', 'stops', 'drafts', 'codes', 'places', 'trips', 'cheers', 'evs', 'calls', 'chat', 'chat_rd', 'quests'].map((t) => DB.prepare('DELETE FROM ' + t + ' WHERE cid=?').bind(cid))
+    .concat([DB.prepare("DELETE FROM zt WHERE k LIKE ?").bind(cid + ':%')]);
+}
+async function wipeChild(DB, cid) { await DB.batch(wipeStmts(DB, cid)); }
+/** s542: 30\uc77c \ub118\uac8c \uc11c\ubc84\uc5d0 \uc624\uc9c0 \uc54a\uc740 \uae30\uae30(\uc9c0\uc6b4 \uc571 \u00b7 \ub2e4\uc2dc \uae50 \uc571\uc758 \uc61b \uae30\uae30)\uc758 \uc5f0\uacb0\uc744 \uc815\ub9ac\ud55c\ub2e4. \ub0a8\uc740 \uc5f0\uacb0\uc774 \uc5c6\uc73c\uba74 \uadf8 \uac00\uc871\uad6c\uc131\uc6d0\uc758 \uae30\ub85d\ub3c4 \uc9c0\uc6b4\ub2e4. */
+async function pruneStale(DB, now) {
+  const old = now - GONE_MS;
+  const rows = (await DB.prepare('SELECT l.cid cid, l.pid pid FROM links l JOIN devices p ON p.id=l.pid JOIN devices c ON c.id=l.cid WHERE p.ls<? OR c.ls<? LIMIT 200').bind(old, old).all()).results || [];
+  if (!rows.length) return 0;
+  await DB.batch(rows.map((r) => DB.prepare('DELETE FROM links WHERE cid=? AND pid=?').bind(r.cid, r.pid)));
+  const cids = [...new Set(rows.map((r) => r.cid))];
+  for (const cid of cids) {
+    if ((await linkedCount(DB, cid)) === 0) await wipeChild(DB, cid);
+    await bump(DB, cid);
+  }
+  return rows.length;
+}
 async function pruneOld(DB, now) {
   if (now - prunedOldAt < 10 * 60000) return;
   prunedOldAt = now;
-  await DB.batch([DB.prepare('DELETE FROM calls WHERE t<?').bind(now - CALL_KEEP), DB.prepare('DELETE FROM subs WHERE exp<?').bind(now - 400 * DAY), DB.prepare('DELETE FROM routes WHERE t1<?').bind(now - RT_MAX_AGE), DB.prepare('DELETE FROM stops WHERE t<?').bind(now - STRANGE_KEEP), DB.prepare('DELETE FROM zt WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM drafts WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM lbs WHERE t<?').bind(now - LBS_KEEP), DB.prepare('DELETE FROM cons WHERE t<?').bind(now - 2 * LBS_KEEP)]);          // \uc4f0\ub2e4 \ub9cc \uc7a5\uc18c \ub4f1\ub85d \u00b7 \uace0\uce58\uae30 \uc784\uc2dc\ubcf8(\uc8fc\uc18c \uac80\uc0c9\uc5b4 \ud3ec\ud568)\uc740 \ud558\ub8e8 \ub4a4 \uc9c0\uc6b4\ub2e4
+  await DB.batch([DB.prepare('DELETE FROM calls WHERE t<?').bind(now - CALL_KEEP), DB.prepare('DELETE FROM subs WHERE exp<?').bind(now - 400 * DAY), DB.prepare('DELETE FROM routes WHERE t1<?').bind(now - RT_MAX_AGE), DB.prepare('DELETE FROM stops WHERE t<?').bind(now - STRANGE_KEEP), DB.prepare('DELETE FROM zt WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM drafts WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM lbs WHERE t<?').bind(now - LBS_KEEP), DB.prepare('DELETE FROM cons WHERE t<?').bind(now - 2 * LBS_KEEP),
+    // s542: \ubcf4\uad00 \uae30\uac04(\ub300\ud654 7\uc77c \u00b7 \uc704\uce58 \uae30\ub85d \u00b7 \ud65c\ub3d9 3\uc77c)\uc740 \uc571\uc744 \uc548 \uc4f0\ub294 \uac00\uc871\uad6c\uc131\uc6d0\uc5d0\uac8c\ub3c4 \uc9c0\ud0a8\ub2e4 \u2014 \uc804\uc5d0\ub294 \uadf8 \uac00\uc871\uad6c\uc131\uc6d0\uc774 \uc571\uc744 \uc4f8 \ub54c\ub9cc \uc9c0\uc6cc\uc838 \uc624\ub798\ub41c \uae30\ub85d\uc774 \ub0a8\uc558\ub2e4
+    DB.prepare('DELETE FROM chat WHERE t<?').bind(now - CHAT_KEEP), DB.prepare('DELETE FROM locs WHERE t<?').bind(now - TRAIL_KEEP), DB.prepare('DELETE FROM evs WHERE t<?').bind(now - EV_KEEP),
+    DB.prepare('DELETE FROM loc WHERE cid NOT IN (SELECT cid FROM links)'), DB.prepare('DELETE FROM codes WHERE exp<?').bind(now)]);
+  try { await pruneStale(DB, now); } catch (e) { /* \ub2e4\uc74c \ucc28\ub840\uc5d0 \ub2e4\uc2dc */ }          // \uc4f0\ub2e4 \ub9cc \uc7a5\uc18c \ub4f1\ub85d \u00b7 \uace0\uce58\uae30 \uc784\uc2dc\ubcf8(\uc8fc\uc18c \uac80\uc0c9\uc5b4 \ud3ec\ud568)\uc740 \ud558\ub8e8 \ub4a4 \uc9c0\uc6b4\ub2e4
 }
 async function cron(env) {
   const DB = wrapDB(env), now = Date.now();
@@ -808,7 +836,7 @@ async function addCol(DB, table, col, ddl) {              // \uc61b \ud45c\uc5d0
   try { await DB.prepare('ALTER TABLE ' + table + ' ADD COLUMN ' + col + ' ' + ddl).run(); } catch (e) { /* \ub2e4\ub978 \uc694\uccad\uc774 \uba3c\uc800 \ub367\ubd99\uc600\ub2e4 */ }
 }
 // s424: \uc11c\ubc84\uac00 \uc0c8\ub85c \ub730 \ub54c\ub9c8\ub2e4 \ud45c \u00b7 \uc5f4 \ud655\uc778(\uc57d 70\ubc88)\uc744 \ud558\ub358 \uac83\uc744 '\ubc84\uc804 \ud55c \uc904 \ud655\uc778'\uc73c\ub85c \ubc14\uafe8\ub2e4. \ud45c \u00b7 \uc5f4\uc744 \uace0\uce58\uba74(\uc544\ub798 migrate) SCHEMA_V \ub3c4 \uc62c\ub824\uc57c \uc0c8 \uc11c\ubc84\uac00 \ub2e4\uc2dc \uc900\ube44\ud55c\ub2e4(\uc2dc\ud5d8\uc774 \uc9c0\ucf1c \uc900\ub2e4).
-const SCHEMA_V = 's469-1';
+const SCHEMA_V = 's542-1';
 async function init(DB) {
   if (ready) return;
   try {
@@ -899,6 +927,8 @@ async function migrate(DB) {
   await addCol(DB, 'loc', 'hat', 'INTEGER NOT NULL DEFAULT 0');
   await addCol(DB, 'devices', 'wt', 'INTEGER NOT NULL DEFAULT 0');        // \ubd80\ubaa8\uac00 \uac00\uc871 \ud654\uba74(\ud5c8\ube0c)\uc744 \ub9c8\uc9c0\ub9c9\uc73c\ub85c \ubcf4\uace0 \uc788\ub358 \uc2dc\uac01 \u2014 \uc2e4\uc2dc\uac04(\ubcf4\ub294 \uc911) \ud310\ub2e8
   await addCol(DB, 'devices', 'ws', 'INTEGER NOT NULL DEFAULT 0');        // \uc774\ubc88\uc5d0 \uc774\uc5b4\uc11c \ubcf4\uae30 \uc2dc\uc791\ud55c \uc2dc\uac01
+  await addCol(DB, 'devices', 'ls', 'INTEGER NOT NULL DEFAULT 0');        // s542: \ub9c8\uc9c0\ub9c9\uc73c\ub85c \uc11c\ubc84\uc5d0 \uc628 \uc2dc\uac01(\ud558\ub8e8\uc5d0 \ud55c \ubc88\ub9cc \uc801\ub294\ub2e4) \u2014 \uc624\ub798 \uc548 \uc4f4 \uae30\uae30\uc758 \uc5f0\uacb0 \uc815\ub9ac
+  await DB.prepare('UPDATE devices SET ls=MAX(t,wt,fa,COALESCE((SELECT t FROM loc WHERE loc.cid=devices.id),0)) WHERE ls=0').run();      // \ucc98\uc74c \ud55c \ubc88: \uc774\ubbf8 \uc544\ub294 \ub9c8\uc9c0\ub9c9 \ud754\uc801(\ub4f1\ub85d \u00b7 \ud5c8\ube0c \ubcf4\uae30 \u00b7 \ud1a0\ud070 \u00b7 \ub9c8\uc9c0\ub9c9 \uc704\uce58)\uc73c\ub85c \ucc44\uc6b4\ub2e4
 }
 
 async function sha(s) {
@@ -967,17 +997,26 @@ function ago(ms) {
 
 const AUTH_MAX = 20000;
 const authOk = new Map();                                   // \ubc29\uae08 \ud655\uc778\ud55c \uae30\uae30\ub294 5\ubd84 \ub3d9\uc548 \ub2e4\uc2dc \uc77d\uc9c0 \uc54a\ub294\ub2e4(\uc694\uccad\ub9c8\ub2e4 \ud45c \uc77d\uae30 \u00b7 \ud574\uc2dc\ub97c \uc544\ub080\ub2e4)
+const seenAt = new Map();                                    // s542: \uc774 \uc11c\ubc84\uac00 \ub9c8\uc9c0\ub9c9\uc73c\ub85c ls \ub97c \uc801\uc740 \uc2dc\uac01(\uae30\uae30\ubcc4)
+async function seen(DB, id) {
+  const now = Date.now();
+  if (now - (seenAt.get(id) || 0) < SEEN_GAP) return;
+  if (seenAt.size >= AUTH_MAX) seenAt.clear();
+  seenAt.set(id, now);
+  try { await DB.prepare('UPDATE devices SET ls=? WHERE id=? AND ls<?').bind(now, id, now - SEEN_GAP).run(); } catch (e) { /* \uae30\ub85d\uc744 \ubabb \ud574\ub3c4 \uc694\uccad\uc740 \ub9c9\uc9c0 \uc54a\ub294\ub2e4 */ }
+}
 async function auth(req, DB, role) {
   const id = req.headers.get('x-id'), sec = req.headers.get('x-sec');
   if (!okId(id) || !okSec(sec)) return null;
   const ck = role + id + sec, hit = authOk.get(ck);
-  if (hit && hit > Date.now()) { await platFrom(req, DB, role, id); return id; }
+  if (hit && hit > Date.now()) { await platFrom(req, DB, role, id); await seen(DB, id); return id; }
   const r = await DB.prepare('SELECT sh FROM devices WHERE id=? AND role=?').bind(id, role).first();
   if (!r) return null;
   if (r.sh !== (await sha(sec))) return null;
   if (authOk.size >= AUTH_MAX) { let n = AUTH_MAX >> 3; for (const k of authOk.keys()) { authOk.delete(k); if (--n <= 0) break; } }          // s424: \uac00\ub4dd \ucc28\uba74 \uc804\ubd80 \uc9c0\uc6b0\uc9c0 \uc54a\uace0 \uc624\ub798\ub41c \uac83 1/8 \ub9cc(\uc804\ubd80 \uc9c0\uc6b0\uba74 \ud55c\uaebc\ubc88\uc5d0 \ub2e4\uc2dc \uc77d\ub290\ub77c \ubab0\ub9b0\ub2e4)
   authOk.set(ck, Date.now() + 300000);
   await platFrom(req, DB, role, id);
+  await seen(DB, id);
   return id;
 }
 /** s469: \uac00\uc871\uad6c\uc131\uc6d0(role c) \uae30\uae30\uac00 x-plat(ios | android)\ub85c \uc54c\ub9ac\uba74 \ucde8\ub4dd\uacbd\ub85c\ub97c devices.pl \uc5d0 \ub9de\ucd98\ub2e4 \u2014 \uc2e4\ud328\ud574\ub3c4 \uc694\uccad\uc740 \ub9c9\uc9c0 \uc54a\ub294\ub2e4. */
@@ -1145,6 +1184,8 @@ async function childState(DB, cid, now) {
   const rows = await todayTrips(DB, cid, now);
   const loc = await DB.prepare('SELECT la,lo,t FROM loc WHERE cid=?').bind(cid).first();
   const out = { linked: await linkedCount(DB, cid), stars: await starsOf(DB, cid) };
+  const fr = (await DB.prepare('SELECT l.pid pid,l.pnm pnm,l.t t,d.ls ls FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=? ORDER BY l.t').bind(cid).all()).results || [];
+  out.fam = await Promise.all(fr.map(async (r) => ({ k: await famKey(r.pid), nm: r.pnm || '', t: r.t, ls: r.ls || 0 })));      // s542: \uac00\uc871 \ud55c \uba85\uc529 \ub04a\uae30(\uad00\ub9ac \ud654\uba74)
   let go = null, due = null;
   for (const r of rows) {
     const eta = dayStart(now) + (r.hh * 60 + r.mm) * 60000;
@@ -1398,6 +1439,7 @@ async function hubScreen(DB, pid, cid, now) {
   const lines = alertLines(nm, pls, trips, loc, now);
   if (loc && cs.sh === 0) lines.unshift({ tone: 'warn', s: nm + '\uac00 \uc704\uce58 \uacf5\uc720\ub97c \uaed0\uc5b4\uc694 \u00b7 \ub9c8\uc9c0\ub9c9 ' + clock(loc.t) });          // \uc548\uc804 \uc54c\ub9bc(s392): \uc704\uce58\uac00 \uc548 \uc624\ub294 \uc774\uc720\ub97c \ud654\uba74\uc5d0\uc11c\ub3c4 \ubc14\ub85c \uc54c\ub824 \uc900\ub2e4
   else if (loc && now - loc.t >= STALE_MS) lines.unshift({ tone: 'warn', s: '\uc704\uce58\uac00 ' + ago(now - loc.t).replace(' \uc804', '') + ' \ub3d9\uc548 \ub4e4\uc5b4\uc624\uc9c0 \uc54a\uc544\uc694 \u00b7 \ub9c8\uc9c0\ub9c9 ' + clock(loc.t) });
+  { const me = await DB.prepare('SELECT ft,t FROM devices WHERE id=?').bind(pid).first(); if (me && !me.ft && now - me.t > 60000) lines.unshift({ tone: 'warn', s: '\uc774 \ud3f0\uc740 \uc54c\ub9bc\uc744 \ubc1b\uc744 \uc218 \uc5c6\uc5b4\uc694 \u00b7 \ud734\ub300\ud3f0 \uc124\uc815\uc5d0\uc11c \uae38\ub3d9\ubb34 \uc54c\ub9bc\uc744 \ucf1c \uc8fc\uc138\uc694' }); }          // s542: \uc54c\ub9bc \ud1a0\ud070\uc774 \uc5c6\ub294 \ubd80\ubaa8\ub294 \uae34\uae09 \ud638\ucd9c\ub3c4 \ubabb \ubc1b\ub294\ub2e4 \u2014 \ud654\uba74\uc5d0\uc11c\ub77c\ub3c4 \uc54c\ub9b0\ub2e4
   if (loc && loc.bt >= 0 && loc.bt <= BATT_LOW && !loc.ch && now - loc.t < 30 * 60000) lines.unshift({ tone: 'warn', s: nm + ' \ud3f0 \ubc30\ud130\ub9ac ' + loc.bt + '%' });
   const st = [];                                                                   // \uc0c1\ud0dc \uae00: {s, bold, color, size} \u2014 \uce78\uc5d0\ub294 \uc815\ud655\ud788 2\uc904(\ud55c \uc904\uc529 \u00b7 \uae38\uba74 \u2026 \uc73c\ub85c \uc904\uc784), 3\uc9f8 \uc904\ubd80\ud130\ub294 \uc544\ub798 \ubaa9\ub85d \ub9e8 \uc704 \uc904\ub85c \ub118\uae34\ub2e4
   if (!loc) {
@@ -1835,11 +1877,16 @@ async function handle(req, env, url) {
     const k = String(url.searchParams.get('k') || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 11);
     const deep = 'gildongmu-kids://pair?k=' + k;
     const intent = 'intent://pair?k=' + k + '#Intent;scheme=gildongmu-kids;package=com.dullyyj.subway;end';
+    const ios = /iPhone|iPad|iPod/.test(req.headers.get('user-agent') || '');          // s542: \uc544\uc774\ud3f0 \uce74\uba54\ub77c\ub85c \ucc0d\uc73c\uba74 \uc548\ub4dc\ub85c\uc774\ub4dc \uc804\uc6a9 \ub9c1\ud06c \ub300\uc2e0 \uc548\ub0b4\uc640 \ud0a4 \ubcf5\uc0ac
     const html = '<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>\uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac \uc5f0\uacb0</title>'
       + '<style>body{font-family:sans-serif;background:#f3f6fb;margin:0;padding:28px 20px;color:#16202e;text-align:center}.c{max-width:420px;margin:40px auto;background:#fff;border-radius:18px;padding:28px 20px;box-shadow:0 2px 14px #0001}'
-      + 'h1{font-size:19px;margin:0 0 8px}p{font-size:14px;color:#5b6778;margin:6px 0}.k{font-size:26px;font-weight:700;letter-spacing:2px;margin:18px 0;color:#1d8fe6}a.b{display:block;background:#1d8fe6;color:#fff;text-decoration:none;font-weight:700;border-radius:12px;padding:15px;margin-top:18px;font-size:16px}</style></head><body><div class="c">'
+      + 'h1{font-size:19px;margin:0 0 8px}p{font-size:14px;color:#5b6778;margin:6px 0}.k{font-size:26px;font-weight:700;letter-spacing:2px;margin:18px 0;color:#1d8fe6}.c2{margin-top:12px;border:1px solid #1d8fe6;background:#fff;color:#1d8fe6;font-weight:700;border-radius:12px;padding:12px 18px;font-size:15px}a.b{display:block;background:#1d8fe6;color:#fff;text-decoration:none;font-weight:700;border-radius:12px;padding:15px;margin-top:18px;font-size:16px}</style></head><body><div class="c">'
       + '<h1>\uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac \uc5f0\uacb0</h1><p>\uac00\uc871 \ud3f0\uc758 \uae38\ub3d9\ubb34 \uc571\uc5d0\uc11c \uc5f4\uc5b4 \uc8fc\uc138\uc694</p><div class="k">' + (k || '----- -----') + '</div>'
-      + '<a class="b" href="' + intent + '">\uae38\ub3d9\ubb34\ub85c \uc5f4\uae30</a><p style="margin-top:16px">\uc571\uc774 \uc5f4\ub9ac\uc9c0 \uc54a\uc73c\uba74 \uae38\ub3d9\ubb34 \uc124\uc815 \u2192 \uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac \uc5f0\uacb0\uc5d0\uc11c \uc704 \uc2dc\ud06c\ub9bf \ud0a4\ub97c \uc9c1\uc811 \ub123\uc5b4 \uc8fc\uc138\uc694</p></div></body></html>';
+      + (ios
+        ? '<p style="margin-top:14px">\uc544\uc774\ud3f0\uc5d0\uc11c\ub294 \'\uae38\ub3d9\ubb34\ub85c \uc5f4\uae30\'\ub97c \uc4f8 \uc218 \uc5c6\uc5b4\uc694. \uae38\ub3d9\ubb34 \uc571\uc774 \uc788\ub294 \uc548\ub4dc\ub85c\uc774\ub4dc \ud3f0\uc758 \uae38\ub3d9\ubb34 \uc124\uc815 \u2192 \uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac \uc5f0\uacb0\uc5d0 \uc704 \uc2dc\ud06c\ub9bf \ud0a4\ub97c \ub123\uc5b4 \uc8fc\uc138\uc694</p>'
+        : '<a class="b" href="' + intent + '">\uae38\ub3d9\ubb34\ub85c \uc5f4\uae30</a><p style="margin-top:16px">\uc571\uc774 \uc5f4\ub9ac\uc9c0 \uc54a\uc73c\uba74 \uae38\ub3d9\ubb34 \uc124\uc815 \u2192 \uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac \uc5f0\uacb0\uc5d0\uc11c \uc704 \uc2dc\ud06c\ub9bf \ud0a4\ub97c \uc9c1\uc811 \ub123\uc5b4 \uc8fc\uc138\uc694</p>')
+      + (k ? '<button class="c2" onclick="navigator.clipboard&&navigator.clipboard.writeText(\'' + k + '\').then(function(){this.textContent=\'\ubcf5\uc0ac\ud588\uc5b4\uc694\'}.bind(this))">\ud0a4 \ubcf5\uc0ac</button>' : '')
+      + '</div></body></html>';
     return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
   const body = m === 'POST' ? await req.json().catch(() => ({})) : {};
@@ -2004,10 +2051,17 @@ async function handle(req, env, url) {
       }
       return J({ ok: true });
     }
-    if (p === '/c/unlink' && m === 'POST') {      // \uac00\uc871\uad6c\uc131\uc6d0\uc774 \ubaa8\ub4e0 \uc5f0\uacb0\uc744 \ub04a\ub294\ub2e4(\uc704\uce58\ub3c4 \ud568\uaed8 \uc9c0\uc6b4\ub2e4)
-      await DB.batch([DB.prepare('DELETE FROM links WHERE cid=?').bind(cid), DB.prepare('DELETE FROM loc WHERE cid=?').bind(cid), DB.prepare('DELETE FROM locs WHERE cid=?').bind(cid), DB.prepare('DELETE FROM routes WHERE cid=?').bind(cid), DB.prepare('DELETE FROM rtst WHERE cid=?').bind(cid), DB.prepare('DELETE FROM cst WHERE cid=?').bind(cid), DB.prepare('DELETE FROM stops WHERE cid=?').bind(cid), DB.prepare('DELETE FROM zt WHERE k LIKE ?').bind(cid + ':%'), DB.prepare('DELETE FROM drafts WHERE cid=?').bind(cid), DB.prepare('DELETE FROM codes WHERE cid=?').bind(cid), DB.prepare('DELETE FROM places WHERE cid=?').bind(cid), DB.prepare('DELETE FROM trips WHERE cid=?').bind(cid), DB.prepare('DELETE FROM cheers WHERE cid=?').bind(cid), DB.prepare('DELETE FROM evs WHERE cid=?').bind(cid), DB.prepare('DELETE FROM calls WHERE cid=?').bind(cid)]);
+    if (p === '/c/unlink' && m === 'POST') {      // \uac00\uc871\uad6c\uc131\uc6d0\uc774 \uc5f0\uacb0\uc744 \ub04a\ub294\ub2e4 \u2014 p(\uac00\uc871 \ud45c\uc2dc \ud0a4)\uac00 \uc624\uba74 \uadf8 \uac00\uc871 \ud55c \uba85\ub9cc, \uc5c6\uc73c\uba74 \ubaa8\ub450. \ub0a8\uc740 \uc5f0\uacb0\uc774 \uc5c6\uc73c\uba74 \uac00\uc871 \uae30\ub85d\uc744 \ubaa8\ub450 \uc9c0\uc6b4\ub2e4(s542)
+      const ps = (await DB.prepare("SELECT d.id id,d.ft ft FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=?").bind(cid).all()).results || [];
+      const one = typeof body.p === 'string' && body.p ? body.p : '';
+      const gone = one ? [] : ps;
+      if (one) { for (const r of ps) if ((await famKey(r.id)) === one) gone.push(r); if (!gone.length) return J({ ok: true, linked: ps.length }); }
+      await DB.batch(gone.map((r) => DB.prepare('DELETE FROM links WHERE cid=? AND pid=?').bind(cid, r.id)));
+      const left = await linkedCount(DB, cid);
+      if (left === 0) await wipeChild(DB, cid);
+      later(pushRows(env, DB, gone.filter((r) => r.ft).map((r) => ({ id: r.id, ft: r.ft, data: { k: 'unlink', cid, title: '\uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac', body: '\uac00\uc871\uad6c\uc131\uc6d0\uc774 \uc5f0\uacb0\uc744 \ub04a\uc5c8\uc5b4\uc694', tag: 'unlink' } }))));      // s542: \ub04a\uae34 \ubd80\ubaa8\uac00 \uc571\uc744 \uc5f4\uae30 \uc804\uc5d0\ub3c4 \uc548\ub2e4
       await bump(DB, cid);
-      return J({ ok: true });
+      return J({ ok: true, linked: left });
     }
     if (p === '/c/state' && m === 'GET') return J(Object.assign({ ok: true, rev: await revOf(DB, cid) }, await childState(DB, cid, now)));
     if (p === '/c/ws' && m === 'GET') {           // s426: \ucd08\uc778\uc885 \uc5f0\uacb0(\ucf1c\uc838 \uc788\uace0 \uc774 \uac00\uc871\uad6c\uc131\uc6d0\uc774 \ub300\uc0c1\uc77c \ub54c\ub9cc \u00b7 \uc544\ub2c8\uba74 404 \u2014 \uc571\uc740 \uc608\uc804 \uae34 \ub300\uae30\ub97c \uadf8\ub300\ub85c \uc4f4\ub2e4)
@@ -2215,6 +2269,8 @@ async function handle(req, env, url) {
         else { const old = await pnOf(DB, pid); if (old) await DB.prepare('UPDATE links SET pnm=? WHERE cid=? AND pid=?').bind(old, row.cid, pid).run(); }
         await bump(DB, row.cid);
         later(notifyChild(env, DB, row.cid, { k: 'link', title: '\uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac', body: '\uac00\uc871\uacfc \uc5f0\uacb0\ub410\uc5b4\uc694', tag: 'link' }));
+        locAskAt.set(row.cid, now);                                                     // s542: \uc571 \uc548 \uc5f0\uacb0\ub3c4 /p/join \ucc98\ub7fc \uc704\uce58\ub97c \ud55c \ubc88 \ubc14\ub85c \ubc1b\uc544 \uc628\ub2e4
+        later(notifyChild(env, DB, row.cid, { k: 'locreq', tag: 'locreq' }));
         return R({ screen: await linkSheet(DB, pid, '\uc5f0\uacb0\ub410\uc5b4\uc694'), linked: 1, notice: '\uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac\uc640 \uc5f0\ub3d9\ub418\uc5c8\uc2b5\ub2c8\ub2e4' });
       }
       if (v === 'kl.pname') {                      // \ubd80\ubaa8\uac00 \uc790\uae30 \uc774\ub984\uc744 \uc815\ud55c\ub2e4(\uc5f0\uacb0\ub41c \ubaa8\ub4e0 \uac00\uc871\uad6c\uc131\uc6d0\uc5d0\uac8c \uac19\uc740 \uc774\ub984)
@@ -2231,7 +2287,7 @@ async function handle(req, env, url) {
       }
       if (v === 'kl.unlink' && kids.some((k) => k.cid === id)) {
         await DB.prepare('DELETE FROM links WHERE cid=? AND pid=?').bind(id, pid).run();
-        if ((await linkedCount(DB, id)) === 0) await DB.batch([DB.prepare('DELETE FROM loc WHERE cid=?').bind(id), DB.prepare('DELETE FROM locs WHERE cid=?').bind(id), DB.prepare('DELETE FROM routes WHERE cid=?').bind(id), DB.prepare('DELETE FROM rtst WHERE cid=?').bind(id), DB.prepare('DELETE FROM cst WHERE cid=?').bind(id), DB.prepare('DELETE FROM stops WHERE cid=?').bind(id), DB.prepare('DELETE FROM zt WHERE k LIKE ?').bind(id + ':%'), DB.prepare('DELETE FROM drafts WHERE cid=?').bind(id), DB.prepare('DELETE FROM places WHERE cid=?').bind(id), DB.prepare('DELETE FROM trips WHERE cid=?').bind(id), DB.prepare('DELETE FROM cheers WHERE cid=?').bind(id), DB.prepare('DELETE FROM evs WHERE cid=?').bind(id), DB.prepare('DELETE FROM calls WHERE cid=?').bind(id)]);
+        if ((await linkedCount(DB, id)) === 0) await wipeChild(DB, id);          // s542: \ub9c8\uc9c0\ub9c9 \ubd80\ubaa8\uac00 \ub04a\uc73c\uba74 \ub300\ud654 \u00b7 \ubbf8\uc158\uae4c\uc9c0 \ubaa8\ub450
         await bump(DB, id);
         const left = await childrenOf(DB, pid);
         return R({ screen: await linkSheet(DB, pid, '\uc5f0\uacb0\uc744 \ub04a\uc5c8\uc5b4\uc694'), linked: left.length, notice: '\uc5f0\uacb0\uc744 \ub04a\uc5c8\uc5b4\uc694' });

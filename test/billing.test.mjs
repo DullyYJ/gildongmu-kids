@@ -174,6 +174,7 @@ chk(mx.reg_c === 1 && mx.reg_p === 1 && mx.pair === 1 && mx.guardian_p === 1 && 
 const cols = rows("SELECT name FROM pragma_table_info('mx')").map((r) => r.name).join(',');
 chk(cols === 'd,k,n', '지표 표에는 날짜 · 항목 · 횟수뿐(기기 · 사람 정보가 없다)');
 NOW += 31 * 60000;
+DB._db.prepare('UPDATE devices SET ls=?').run(NOW);          // s542: 시험 시계를 두 달 넘겼다 — 두 기기 모두 방금 쓴 것으로(30일 안 쓴 연결 정리에 걸리지 않게)
 await mod.scheduled({}, env, ctx); await flush();
 const snap = Object.fromEntries(rows('SELECT k,n FROM mx WHERE d=?', Math.floor((NOW + 9 * 3600000) / 86400000)).map((r) => [r.k, r.n]));
 chk(snap.tot_p === 1 && snap.tot_c === 1 && snap.tot_fam === 1 && snap.act_c === 0 && 'act_p' in snap && 'tot_sub' in snap, '크론이 전체 · 오늘 활동 수를 그날 줄에 덮어쓴다');
