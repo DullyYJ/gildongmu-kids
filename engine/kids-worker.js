@@ -286,9 +286,77 @@ async function notifyChild(env, DB, cid, data) {
 // ───────── 법정대리인 확인 · 위치 제공 기록(s394) ─────────
 const GD_VER = 1, LBS_KEEP = 200 * 86400000;      // 6개월(약 183일)보다 길게
 async function gdOk(DB, pid) { const r = await DB.prepare('SELECT v FROM gd WHERE pid=?').bind(pid).first(); return !!r && r.v >= GD_VER; }
+// s469: 취득경로(위치정보사업자) — 위치를 측정한 가족구성원 기기가 알린다(헤더 x-plat 또는 /reg 의 pl): ios -> 'a'(애플 Core Location) · android -> 'g'(구글 Fused Location Provider).
+// 알리지 않거나 모르는 값이면 'g' (지금까지 서비스한 앱은 안드로이드뿐). 기기별 값은 devices.pl 에 두고, 취급대장(lbs.src)은 가족구성원 기기의 값을 따른다.
+const platOf = (v) => { v = String(v == null ? '' : v).trim().toLowerCase(); return v === 'ios' || v === 'apple' || v === 'a' ? 'a' : v === 'android' || v === 'google' || v === 'g' ? 'g' : ''; };
+const platSeen = new Map();
+async function platNote(DB, id, pl) {          // 기기가 알린 값이 바뀐 때만 쓴다(같은 값이면 표를 건드리지 않는다)
+  if (!pl || platSeen.get(id) === pl) return;
+  if (platSeen.size >= 20000) platSeen.clear();
+  await DB.prepare('UPDATE devices SET pl=? WHERE id=? AND pl<>?').bind(pl, id, pl).run();
+  platSeen.set(id, pl);
+}
+const LBS_SRC = "COALESCE((SELECT pl FROM devices WHERE id=?),'g')";
+
+// s469: 아이폰 시험 화면 — iOS 앱이 나오기 전에, 아이폰 사파리(Apple Core Location 이 위치를 측정)로 가족구성원 쪽 흐름(기기 등록 · 연결 키 · 위치 보고)을 서버에 그대로 태워 보는 공개 쪽.
+// 서버는 이 기기를 x-plat: ios 로 받아 취급대장 취득경로를 a(애플)로 기록한다. DB 를 건드리지 않는 정적 쪽이다(주의: 아래 글에는 역슬래시 · 역따옴표 · 달러 중괄호를 쓰지 않는다 — 템플릿 글이다).
+const IOS_TEST_PAGE = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><title>길동무 패밀리 · iPhone 시험</title>
+<style>body{font-family:-apple-system,"Noto Sans KR",sans-serif;background:#f3f6fb;margin:0;color:#16202e;line-height:1.6}main{max-width:480px;margin:0 auto;padding:22px 18px 60px}h1{font-size:20px;margin:0 0 10px}p,li,label{font-size:14px}
+.n{background:#fff3cd;border-radius:10px;padding:10px 12px;font-size:13px}.k{font-size:28px;font-weight:700;letter-spacing:2px;text-align:center;margin:16px 0;color:#1d8fe6}
+button{display:block;width:100%;border:0;border-radius:12px;padding:15px;margin:10px 0;font-size:16px;font-weight:700;background:#1d8fe6;color:#fff}button.s{background:#e3e9f2;color:#16202e}button:disabled{opacity:.45}
+pre{background:#101820;color:#cde;border-radius:10px;padding:10px;font-size:12px;white-space:pre-wrap;word-break:break-all;min-height:90px}label{display:block;margin:12px 0}</style></head><body><main>
+<h1>길동무 패밀리 · iPhone 시험 화면</h1>
+<p class="n">iOS 앱이 나오기 전에, 아이폰으로 서버 기록을 시험해 보는 임시 화면이에요. 위치는 아이폰(Apple 위치 서비스)이 측정해 서버로 보내고, 서버는 이 기기를 <b>iOS(취득경로: 애플)</b>로 기록합니다. 시험이 끝나면 맨 아래 [연결 끊기]를 눌러 위치를 지워 주세요.</p>
+<label><input type="checkbox" id="ag"> 시험자 본인은 이 시험에서 내 위치가 연결한 부모(길동무 앱)에게 제공되는 것에 동의합니다.</label>
+<button id="go" disabled>1. 시작하기 (기기 등록 · 연결 키 만들기)</button>
+<div class="k" id="code">-----&nbsp;-----</div>
+<p id="how">연결 키가 나오면 부모 폰의 길동무 앱에서 길동무 패밀리 연결(가족구성원 키 입력)에 넣어 주세요. 키는 10분 동안 쓸 수 있어요.</p>
+<button id="loc" disabled>2. 위치 보내기 켜기</button>
+<button id="out" class="s" disabled>연결 끊기 · 위치 지우기</button>
+<p>위치를 보내는 동안은 이 화면을 켠 채로 두세요(사파리가 뒤로 가면 멈춥니다).</p>
+<pre id="log">대기 중</pre>
+<script>
+(function () {
+  var B = location.origin, KEY = 'gmIosTest', st = {}, wid = null, tmr = null, lastSend = 0, lastPos = null;
+  try { st = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { st = {}; }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} }
+  function rnd(n) { var a = new Uint8Array(n), c = 'abcdefghijkmnpqrstuvwxyz23456789', s = '', i; crypto.getRandomValues(a); for (i = 0; i < n; i++) s += c.charAt(a[i] % c.length); return s; }
+  function $(i) { return document.getElementById(i); }
+  function log(t) { var d = new Date(), z = function (x) { return (x < 10 ? '0' : '') + x; }; $('log').textContent = z(d.getHours()) + ':' + z(d.getMinutes()) + ':' + z(d.getSeconds()) + ' ' + t + String.fromCharCode(10) + ($('log').textContent === '대기 중' ? '' : $('log').textContent.split(String.fromCharCode(10)).slice(0, 12).join(String.fromCharCode(10))); }
+  function api(m, p, b) { return fetch(B + p, { method: m, headers: { 'content-type': 'application/json', 'x-id': st.id || '', 'x-sec': st.sec || '', 'x-plat': 'ios' }, body: b ? JSON.stringify(b) : undefined }).then(function (r) { return r.json(); }); }
+  $('ag').onchange = function () { $('go').disabled = !$('ag').checked; };
+  $('go').onclick = function () {
+    $('go').disabled = true;
+    if (!st.id) { st.id = 'ios' + rnd(18); st.sec = rnd(32); save(); }
+    fetch(B + '/reg', { method: 'POST', headers: { 'content-type': 'application/json', 'x-plat': 'ios' }, body: JSON.stringify({ id: st.id, sec: st.sec, role: 'c', pl: 'ios' }) }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.ok) throw new Error(j.err || 'reg');
+      log('서버에 iOS(애플) 기기로 등록됐어요');
+      return api('POST', '/c/consent', { v: 1 });
+    }).then(function () { return api('POST', '/c/pair', {}); }).then(function (j) {
+      if (!j.ok) throw new Error(j.err || 'pair');
+      $('code').textContent = j.code; $('loc').disabled = false; $('out').disabled = false; log('연결 키 ' + j.code + ' (10분)');
+    }).catch(function (e) { log('실패: ' + e.message); $('go').disabled = false; });
+  };
+  function send(c) {
+    var t = Date.now(); lastPos = c;
+    if (t - lastSend < 5000) return; lastSend = t;
+    api('POST', '/c/loc', { la: c.latitude, lo: c.longitude, acc: Math.round(c.accuracy || 0) }).then(function (j) {
+      log(j.ok ? '위치 보냄 · 정확도 ' + Math.round(c.accuracy || 0) + 'm · 연결 ' + (j.linked || 0) + '곳' + (j.same ? ' (같은 자리)' : '') : '거절됨: ' + (j.err || '')); }).catch(function (e) { log('전송 실패: ' + e.message); });
+  }
+  $('loc').onclick = function () {
+    if (wid !== null) { navigator.geolocation.clearWatch(wid); wid = null; clearInterval(tmr); $('loc').textContent = '2. 위치 보내기 켜기'; log('위치 보내기를 껐어요'); return; }
+    if (!navigator.geolocation) { log('이 브라우저는 위치를 지원하지 않아요'); return; }
+    wid = navigator.geolocation.watchPosition(function (p) { send(p.coords); }, function (e) { log('위치를 못 받았어요: ' + e.message); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    tmr = setInterval(function () { if (lastPos) { lastSend = 0; send(lastPos); } }, 15000);
+    $('loc').textContent = '위치 보내기 끄기'; log('위치 보내기를 켰어요');
+  };
+  $('out').onclick = function () { api('POST', '/c/unlink', {}).then(function (j) { log(j.ok ? '연결을 끊고 서버 위치를 지웠어요' : '실패'); }).catch(function (e) { log('실패: ' + e.message); }); };
+  if (st.id) log('이 아이폰은 이미 시험 기기로 등록돼 있어요(' + st.id.slice(0, 6) + '…). 동의 후 [1]을 다시 누르면 새 연결 키가 나와요.');
+})();
+</script></main></body></html>`;
 /** 이용 · 제공 사실 한 줄(같은 부모 · 가족구성원 · 종류는 gapMs 안에는 한 번만) */
 async function lbsLog(DB, cid, pid, k, now, gapMs) {
-  await DB.prepare('INSERT INTO lbs(t,cid,pid,k,src) SELECT ?,?,?,?,\'g\' WHERE NOT EXISTS (SELECT 1 FROM lbs WHERE cid=? AND pid=? AND k=? AND t>?)').bind(now, cid, pid, k, cid, pid, k, now - (gapMs || 0)).run();
+  await DB.prepare('INSERT INTO lbs(t,cid,pid,k,src) SELECT ?,?,?,?,' + LBS_SRC + ' WHERE NOT EXISTS (SELECT 1 FROM lbs WHERE cid=? AND pid=? AND k=? AND t>?)').bind(now, cid, pid, k, cid, cid, pid, k, now - (gapMs || 0)).run();
 }
 const LEGAL_BASE = 'https://gildongmu-kids.phg0643.workers.dev';          // 앱이 쓰는 주소와 같다(앱 안 링크용)
 function gdScreen(nm) {
@@ -403,7 +471,7 @@ async function notifyParents(env, DB, cid, mk, all) {      // all: 법정대리�
     ? await DB.prepare("SELECT d.id id,d.ft ft,l.nm nm FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=? AND d.ft<>''").bind(cid).all()
     : await DB.prepare("SELECT d.id id,d.ft ft,l.nm nm FROM links l JOIN devices d ON d.id=l.pid JOIN gd g ON g.pid=l.pid AND g.v>=? WHERE l.cid=? AND d.ft<>''").bind(GD_VER, cid).all()).results || [];
   const now = Date.now();
-  if (rs.length) await DB.batch(rs.map((r) => DB.prepare("INSERT INTO lbs(t,cid,pid,k,src) VALUES(?,?,?,'n','g')").bind(now, cid, r.id)));
+  if (rs.length) await DB.batch(rs.map((r) => DB.prepare("INSERT INTO lbs(t,cid,pid,k,src) VALUES(?,?,?,'n'," + LBS_SRC + ")").bind(now, cid, r.id, cid)));
   await pushRows(env, DB, rs.map((r) => ({ id: r.id, ft: r.ft, data: Object.assign({ cid }, mk(r.nm || '')) })));
 }
 const who = (nm) => (nm ? ga(nm) : '가족구성원이');
@@ -740,7 +808,7 @@ async function addCol(DB, table, col, ddl) {              // 옛 표에 열을 �
   try { await DB.prepare('ALTER TABLE ' + table + ' ADD COLUMN ' + col + ' ' + ddl).run(); } catch (e) { /* 다른 요청이 먼저 덧붙였다 */ }
 }
 // s424: 서버가 새로 뜰 때마다 표 · 열 확인(약 70번)을 하던 것을 '버전 한 줄 확인'으로 바꿨다. 표 · 열을 고치면(아래 migrate) SCHEMA_V 도 올려야 새 서버가 다시 준비한다(시험이 지켜 준다).
-const SCHEMA_V = 's460-2';
+const SCHEMA_V = 's469-1';
 async function init(DB) {
   if (ready) return;
   try {
@@ -794,7 +862,7 @@ async function migrate(DB) {
     DB.prepare('CREATE TABLE IF NOT EXISTS rtst(cid TEXT PRIMARY KEY, dla REAL NOT NULL, dlo REAL NOT NULL, dt INTEGER NOT NULL, cl INTEGER NOT NULL DEFAULT 0, rte INTEGER NOT NULL DEFAULT 0, rsa REAL, rso REAL, sn TEXT NOT NULL DEFAULT \'\', en TEXT NOT NULL DEFAULT \'\')'),      // 정지 판정 상태
     DB.prepare('CREATE TABLE IF NOT EXISTS drafts(pid TEXT PRIMARY KEY, cid TEXT NOT NULL, pl TEXT NOT NULL DEFAULT \'\', la REAL NOT NULL, lo REAL NOT NULL, name TEXT NOT NULL DEFAULT \'\', hh INTEGER NOT NULL, mm INTEGER NOT NULL, days INTEGER NOT NULL, t INTEGER NOT NULL)'),
   ]);
-  await addCol(DB, 'loc', 'bt', 'INTEGER NOT NULL DEFAULT -1'); await addCol(DB, 'lbs', 'src', "TEXT NOT NULL DEFAULT 'g'");          // 가족구성원 폰 배터리 %(모르면 -1)
+  await addCol(DB, 'loc', 'bt', 'INTEGER NOT NULL DEFAULT -1'); await addCol(DB, 'lbs', 'src', "TEXT NOT NULL DEFAULT 'g'"); await addCol(DB, 'devices', 'pl', "TEXT NOT NULL DEFAULT 'g'");          // 가족구성원 폰 배터리 %(모르면 -1)
   await addCol(DB, 'loc', 'ch', 'INTEGER NOT NULL DEFAULT 0');           // 충전 중이면 1
   await addCol(DB, 'rtst', 'od', 'INTEGER NOT NULL DEFAULT 0');            // s453: 30분 넘게 머물러 낯선 곳 판정을 마쳤으면 1
   await DB.prepare('UPDATE rtst SET od=1 WHERE cl=1 AND od=0').run();     // s453: 이미 닫힌 정지는 예전 30분 규칙으로 낯선 곳 판정을 끝낸 것 — 배포 직후 같은 알림이 한 번 더 나가지 않게
@@ -903,13 +971,20 @@ async function auth(req, DB, role) {
   const id = req.headers.get('x-id'), sec = req.headers.get('x-sec');
   if (!okId(id) || !okSec(sec)) return null;
   const ck = role + id + sec, hit = authOk.get(ck);
-  if (hit && hit > Date.now()) return id;
+  if (hit && hit > Date.now()) { await platFrom(req, DB, role, id); return id; }
   const r = await DB.prepare('SELECT sh FROM devices WHERE id=? AND role=?').bind(id, role).first();
   if (!r) return null;
   if (r.sh !== (await sha(sec))) return null;
   if (authOk.size >= AUTH_MAX) { let n = AUTH_MAX >> 3; for (const k of authOk.keys()) { authOk.delete(k); if (--n <= 0) break; } }          // s424: 가득 차면 전부 지우지 않고 오래된 것 1/8 만(전부 지우면 한꺼번에 다시 읽느라 몰린다)
   authOk.set(ck, Date.now() + 300000);
+  await platFrom(req, DB, role, id);
   return id;
+}
+/** s469: 가족구성원(role c) 기기가 x-plat(ios | android)로 알리면 취득경로를 devices.pl 에 맞춘다 — 실패해도 요청은 막지 않는다. */
+async function platFrom(req, DB, role, id) {
+  if (role !== 'c') return;
+  const pl = platOf(req.headers.get('x-plat'));
+  if (pl) { try { await platNote(DB, id, pl); } catch (e) { /* 이전 값이 그대로 남는다 */ } }
 }
 
 async function linkedCount(DB, cid) {
@@ -1747,6 +1822,7 @@ function legalPage(url, env) {
 async function handle(req, env, url) {
   const DB = wrapDB(env), now = Date.now(), p = url.pathname, m = req.method;
   if (m === 'GET' && (p === '/legal' || p.startsWith('/legal/'))) return legalPage(url, env);          // s430: 공개 쪽(DB 를 건드리지 않는다)
+  if (m === 'GET' && p === '/ios-test') return new Response(IOS_TEST_PAGE, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });          // s469: 아이폰 시험 화면(DB 를 건드리지 않는다)
   await init(DB);
   billInit(env);
   if (p === '/admin/mx' && m === 'GET' && env.ADMIN_KEY) {          // s431: 관리자 지표(키가 없으면 이 길이 없다)
@@ -1773,8 +1849,13 @@ async function handle(req, env, url) {
     if (!okId(id) || !okSec(sec) || (role !== 'c' && role !== 'p')) return bad('형식이 맞지 않아요');
     const sh = await sha(sec);
     const ex = await DB.prepare('SELECT sh,role FROM devices WHERE id=?').bind(id).first();
-    if (ex) return ex.sh === sh && ex.role === role ? J({ ok: true }) : bad('이미 쓰는 아이디예요', 403);
-    await DB.prepare('INSERT INTO devices(id,role,sh,t) VALUES(?,?,?,?)').bind(id, role, sh, now).run();
+    const pl0 = platOf(body.pl) || platOf(req.headers.get('x-plat'));          // s469: 취득경로(없으면 g)
+    if (ex) {
+      if (ex.sh === sh && ex.role === role) { if (role === 'c' && pl0) { try { await platNote(DB, id, pl0); } catch (e) { /* 이전 값 유지 */ } } return J({ ok: true }); }
+      return bad('이미 쓰는 아이디예요', 403);
+    }
+    await DB.prepare('INSERT INTO devices(id,role,sh,t,pl) VALUES(?,?,?,?,?)').bind(id, role, sh, now, role === 'c' && pl0 ? pl0 : 'g').run();
+    if (role === 'c' && pl0) platSeen.set(id, pl0);
     await mxAdd(DB, 'reg_' + role, now);
     return J({ ok: true });
   }

@@ -286,9 +286,77 @@ async function notifyChild(env, DB, cid, data) {
 // \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 \ubc95\uc815\ub300\ub9ac\uc778 \ud655\uc778 \u00b7 \uc704\uce58 \uc81c\uacf5 \uae30\ub85d(s394) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 const GD_VER = 1, LBS_KEEP = 200 * 86400000;      // 6\uac1c\uc6d4(\uc57d 183\uc77c)\ubcf4\ub2e4 \uae38\uac8c
 async function gdOk(DB, pid) { const r = await DB.prepare('SELECT v FROM gd WHERE pid=?').bind(pid).first(); return !!r && r.v >= GD_VER; }
+// s469: \ucde8\ub4dd\uacbd\ub85c(\uc704\uce58\uc815\ubcf4\uc0ac\uc5c5\uc790) \u2014 \uc704\uce58\ub97c \uce21\uc815\ud55c \uac00\uc871\uad6c\uc131\uc6d0 \uae30\uae30\uac00 \uc54c\ub9b0\ub2e4(\ud5e4\ub354 x-plat \ub610\ub294 /reg \uc758 pl): ios -> 'a'(\uc560\ud50c Core Location) \u00b7 android -> 'g'(\uad6c\uae00 Fused Location Provider).
+// \uc54c\ub9ac\uc9c0 \uc54a\uac70\ub098 \ubaa8\ub974\ub294 \uac12\uc774\uba74 'g' (\uc9c0\uae08\uae4c\uc9c0 \uc11c\ube44\uc2a4\ud55c \uc571\uc740 \uc548\ub4dc\ub85c\uc774\ub4dc\ubfd0). \uae30\uae30\ubcc4 \uac12\uc740 devices.pl \uc5d0 \ub450\uace0, \ucde8\uae09\ub300\uc7a5(lbs.src)\uc740 \uac00\uc871\uad6c\uc131\uc6d0 \uae30\uae30\uc758 \uac12\uc744 \ub530\ub978\ub2e4.
+const platOf = (v) => { v = String(v == null ? '' : v).trim().toLowerCase(); return v === 'ios' || v === 'apple' || v === 'a' ? 'a' : v === 'android' || v === 'google' || v === 'g' ? 'g' : ''; };
+const platSeen = new Map();
+async function platNote(DB, id, pl) {          // \uae30\uae30\uac00 \uc54c\ub9b0 \uac12\uc774 \ubc14\ub010 \ub54c\ub9cc \uc4f4\ub2e4(\uac19\uc740 \uac12\uc774\uba74 \ud45c\ub97c \uac74\ub4dc\ub9ac\uc9c0 \uc54a\ub294\ub2e4)
+  if (!pl || platSeen.get(id) === pl) return;
+  if (platSeen.size >= 20000) platSeen.clear();
+  await DB.prepare('UPDATE devices SET pl=? WHERE id=? AND pl<>?').bind(pl, id, pl).run();
+  platSeen.set(id, pl);
+}
+const LBS_SRC = "COALESCE((SELECT pl FROM devices WHERE id=?),'g')";
+
+// s469: \uc544\uc774\ud3f0 \uc2dc\ud5d8 \ud654\uba74 \u2014 iOS \uc571\uc774 \ub098\uc624\uae30 \uc804\uc5d0, \uc544\uc774\ud3f0 \uc0ac\ud30c\ub9ac(Apple Core Location \uc774 \uc704\uce58\ub97c \uce21\uc815)\ub85c \uac00\uc871\uad6c\uc131\uc6d0 \ucabd \ud750\ub984(\uae30\uae30 \ub4f1\ub85d \u00b7 \uc5f0\uacb0 \ud0a4 \u00b7 \uc704\uce58 \ubcf4\uace0)\uc744 \uc11c\ubc84\uc5d0 \uadf8\ub300\ub85c \ud0dc\uc6cc \ubcf4\ub294 \uacf5\uac1c \ucabd.
+// \uc11c\ubc84\ub294 \uc774 \uae30\uae30\ub97c x-plat: ios \ub85c \ubc1b\uc544 \ucde8\uae09\ub300\uc7a5 \ucde8\ub4dd\uacbd\ub85c\ub97c a(\uc560\ud50c)\ub85c \uae30\ub85d\ud55c\ub2e4. DB \ub97c \uac74\ub4dc\ub9ac\uc9c0 \uc54a\ub294 \uc815\uc801 \ucabd\uc774\ub2e4(\uc8fc\uc758: \uc544\ub798 \uae00\uc5d0\ub294 \uc5ed\uc2ac\ub798\uc2dc \u00b7 \uc5ed\ub530\uc634\ud45c \u00b7 \ub2ec\ub7ec \uc911\uad04\ud638\ub97c \uc4f0\uc9c0 \uc54a\ub294\ub2e4 \u2014 \ud15c\ud50c\ub9bf \uae00\uc774\ub2e4).
+const IOS_TEST_PAGE = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><title>\uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac \u00b7 iPhone \uc2dc\ud5d8</title>
+<style>body{font-family:-apple-system,"Noto Sans KR",sans-serif;background:#f3f6fb;margin:0;color:#16202e;line-height:1.6}main{max-width:480px;margin:0 auto;padding:22px 18px 60px}h1{font-size:20px;margin:0 0 10px}p,li,label{font-size:14px}
+.n{background:#fff3cd;border-radius:10px;padding:10px 12px;font-size:13px}.k{font-size:28px;font-weight:700;letter-spacing:2px;text-align:center;margin:16px 0;color:#1d8fe6}
+button{display:block;width:100%;border:0;border-radius:12px;padding:15px;margin:10px 0;font-size:16px;font-weight:700;background:#1d8fe6;color:#fff}button.s{background:#e3e9f2;color:#16202e}button:disabled{opacity:.45}
+pre{background:#101820;color:#cde;border-radius:10px;padding:10px;font-size:12px;white-space:pre-wrap;word-break:break-all;min-height:90px}label{display:block;margin:12px 0}</style></head><body><main>
+<h1>\uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac \u00b7 iPhone \uc2dc\ud5d8 \ud654\uba74</h1>
+<p class="n">iOS \uc571\uc774 \ub098\uc624\uae30 \uc804\uc5d0, \uc544\uc774\ud3f0\uc73c\ub85c \uc11c\ubc84 \uae30\ub85d\uc744 \uc2dc\ud5d8\ud574 \ubcf4\ub294 \uc784\uc2dc \ud654\uba74\uc774\uc5d0\uc694. \uc704\uce58\ub294 \uc544\uc774\ud3f0(Apple \uc704\uce58 \uc11c\ube44\uc2a4)\uc774 \uce21\uc815\ud574 \uc11c\ubc84\ub85c \ubcf4\ub0b4\uace0, \uc11c\ubc84\ub294 \uc774 \uae30\uae30\ub97c <b>iOS(\ucde8\ub4dd\uacbd\ub85c: \uc560\ud50c)</b>\ub85c \uae30\ub85d\ud569\ub2c8\ub2e4. \uc2dc\ud5d8\uc774 \ub05d\ub098\uba74 \ub9e8 \uc544\ub798 [\uc5f0\uacb0 \ub04a\uae30]\ub97c \ub20c\ub7ec \uc704\uce58\ub97c \uc9c0\uc6cc \uc8fc\uc138\uc694.</p>
+<label><input type="checkbox" id="ag"> \uc2dc\ud5d8\uc790 \ubcf8\uc778\uc740 \uc774 \uc2dc\ud5d8\uc5d0\uc11c \ub0b4 \uc704\uce58\uac00 \uc5f0\uacb0\ud55c \ubd80\ubaa8(\uae38\ub3d9\ubb34 \uc571)\uc5d0\uac8c \uc81c\uacf5\ub418\ub294 \uac83\uc5d0 \ub3d9\uc758\ud569\ub2c8\ub2e4.</label>
+<button id="go" disabled>1. \uc2dc\uc791\ud558\uae30 (\uae30\uae30 \ub4f1\ub85d \u00b7 \uc5f0\uacb0 \ud0a4 \ub9cc\ub4e4\uae30)</button>
+<div class="k" id="code">-----&nbsp;-----</div>
+<p id="how">\uc5f0\uacb0 \ud0a4\uac00 \ub098\uc624\uba74 \ubd80\ubaa8 \ud3f0\uc758 \uae38\ub3d9\ubb34 \uc571\uc5d0\uc11c \uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac \uc5f0\uacb0(\uac00\uc871\uad6c\uc131\uc6d0 \ud0a4 \uc785\ub825)\uc5d0 \ub123\uc5b4 \uc8fc\uc138\uc694. \ud0a4\ub294 10\ubd84 \ub3d9\uc548 \uc4f8 \uc218 \uc788\uc5b4\uc694.</p>
+<button id="loc" disabled>2. \uc704\uce58 \ubcf4\ub0b4\uae30 \ucf1c\uae30</button>
+<button id="out" class="s" disabled>\uc5f0\uacb0 \ub04a\uae30 \u00b7 \uc704\uce58 \uc9c0\uc6b0\uae30</button>
+<p>\uc704\uce58\ub97c \ubcf4\ub0b4\ub294 \ub3d9\uc548\uc740 \uc774 \ud654\uba74\uc744 \ucf20 \ucc44\ub85c \ub450\uc138\uc694(\uc0ac\ud30c\ub9ac\uac00 \ub4a4\ub85c \uac00\uba74 \uba48\ucda5\ub2c8\ub2e4).</p>
+<pre id="log">\ub300\uae30 \uc911</pre>
+<script>
+(function () {
+  var B = location.origin, KEY = 'gmIosTest', st = {}, wid = null, tmr = null, lastSend = 0, lastPos = null;
+  try { st = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { st = {}; }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} }
+  function rnd(n) { var a = new Uint8Array(n), c = 'abcdefghijkmnpqrstuvwxyz23456789', s = '', i; crypto.getRandomValues(a); for (i = 0; i < n; i++) s += c.charAt(a[i] % c.length); return s; }
+  function $(i) { return document.getElementById(i); }
+  function log(t) { var d = new Date(), z = function (x) { return (x < 10 ? '0' : '') + x; }; $('log').textContent = z(d.getHours()) + ':' + z(d.getMinutes()) + ':' + z(d.getSeconds()) + ' ' + t + String.fromCharCode(10) + ($('log').textContent === '\ub300\uae30 \uc911' ? '' : $('log').textContent.split(String.fromCharCode(10)).slice(0, 12).join(String.fromCharCode(10))); }
+  function api(m, p, b) { return fetch(B + p, { method: m, headers: { 'content-type': 'application/json', 'x-id': st.id || '', 'x-sec': st.sec || '', 'x-plat': 'ios' }, body: b ? JSON.stringify(b) : undefined }).then(function (r) { return r.json(); }); }
+  $('ag').onchange = function () { $('go').disabled = !$('ag').checked; };
+  $('go').onclick = function () {
+    $('go').disabled = true;
+    if (!st.id) { st.id = 'ios' + rnd(18); st.sec = rnd(32); save(); }
+    fetch(B + '/reg', { method: 'POST', headers: { 'content-type': 'application/json', 'x-plat': 'ios' }, body: JSON.stringify({ id: st.id, sec: st.sec, role: 'c', pl: 'ios' }) }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.ok) throw new Error(j.err || 'reg');
+      log('\uc11c\ubc84\uc5d0 iOS(\uc560\ud50c) \uae30\uae30\ub85c \ub4f1\ub85d\ub410\uc5b4\uc694');
+      return api('POST', '/c/consent', { v: 1 });
+    }).then(function () { return api('POST', '/c/pair', {}); }).then(function (j) {
+      if (!j.ok) throw new Error(j.err || 'pair');
+      $('code').textContent = j.code; $('loc').disabled = false; $('out').disabled = false; log('\uc5f0\uacb0 \ud0a4 ' + j.code + ' (10\ubd84)');
+    }).catch(function (e) { log('\uc2e4\ud328: ' + e.message); $('go').disabled = false; });
+  };
+  function send(c) {
+    var t = Date.now(); lastPos = c;
+    if (t - lastSend < 5000) return; lastSend = t;
+    api('POST', '/c/loc', { la: c.latitude, lo: c.longitude, acc: Math.round(c.accuracy || 0) }).then(function (j) {
+      log(j.ok ? '\uc704\uce58 \ubcf4\ub0c4 \u00b7 \uc815\ud655\ub3c4 ' + Math.round(c.accuracy || 0) + 'm \u00b7 \uc5f0\uacb0 ' + (j.linked || 0) + '\uacf3' + (j.same ? ' (\uac19\uc740 \uc790\ub9ac)' : '') : '\uac70\uc808\ub428: ' + (j.err || '')); }).catch(function (e) { log('\uc804\uc1a1 \uc2e4\ud328: ' + e.message); });
+  }
+  $('loc').onclick = function () {
+    if (wid !== null) { navigator.geolocation.clearWatch(wid); wid = null; clearInterval(tmr); $('loc').textContent = '2. \uc704\uce58 \ubcf4\ub0b4\uae30 \ucf1c\uae30'; log('\uc704\uce58 \ubcf4\ub0b4\uae30\ub97c \uaed0\uc5b4\uc694'); return; }
+    if (!navigator.geolocation) { log('\uc774 \ube0c\ub77c\uc6b0\uc800\ub294 \uc704\uce58\ub97c \uc9c0\uc6d0\ud558\uc9c0 \uc54a\uc544\uc694'); return; }
+    wid = navigator.geolocation.watchPosition(function (p) { send(p.coords); }, function (e) { log('\uc704\uce58\ub97c \ubabb \ubc1b\uc558\uc5b4\uc694: ' + e.message); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    tmr = setInterval(function () { if (lastPos) { lastSend = 0; send(lastPos); } }, 15000);
+    $('loc').textContent = '\uc704\uce58 \ubcf4\ub0b4\uae30 \ub044\uae30'; log('\uc704\uce58 \ubcf4\ub0b4\uae30\ub97c \ucf30\uc5b4\uc694');
+  };
+  $('out').onclick = function () { api('POST', '/c/unlink', {}).then(function (j) { log(j.ok ? '\uc5f0\uacb0\uc744 \ub04a\uace0 \uc11c\ubc84 \uc704\uce58\ub97c \uc9c0\uc6e0\uc5b4\uc694' : '\uc2e4\ud328'); }).catch(function (e) { log('\uc2e4\ud328: ' + e.message); }); };
+  if (st.id) log('\uc774 \uc544\uc774\ud3f0\uc740 \uc774\ubbf8 \uc2dc\ud5d8 \uae30\uae30\ub85c \ub4f1\ub85d\ub3fc \uc788\uc5b4\uc694(' + st.id.slice(0, 6) + '\u2026). \ub3d9\uc758 \ud6c4 [1]\uc744 \ub2e4\uc2dc \ub204\ub974\uba74 \uc0c8 \uc5f0\uacb0 \ud0a4\uac00 \ub098\uc640\uc694.');
+})();
+</script></main></body></html>`;
 /** \uc774\uc6a9 \u00b7 \uc81c\uacf5 \uc0ac\uc2e4 \ud55c \uc904(\uac19\uc740 \ubd80\ubaa8 \u00b7 \uac00\uc871\uad6c\uc131\uc6d0 \u00b7 \uc885\ub958\ub294 gapMs \uc548\uc5d0\ub294 \ud55c \ubc88\ub9cc) */
 async function lbsLog(DB, cid, pid, k, now, gapMs) {
-  await DB.prepare('INSERT INTO lbs(t,cid,pid,k,src) SELECT ?,?,?,?,\'g\' WHERE NOT EXISTS (SELECT 1 FROM lbs WHERE cid=? AND pid=? AND k=? AND t>?)').bind(now, cid, pid, k, cid, pid, k, now - (gapMs || 0)).run();
+  await DB.prepare('INSERT INTO lbs(t,cid,pid,k,src) SELECT ?,?,?,?,' + LBS_SRC + ' WHERE NOT EXISTS (SELECT 1 FROM lbs WHERE cid=? AND pid=? AND k=? AND t>?)').bind(now, cid, pid, k, cid, cid, pid, k, now - (gapMs || 0)).run();
 }
 const LEGAL_BASE = 'https://gildongmu-kids.phg0643.workers.dev';          // \uc571\uc774 \uc4f0\ub294 \uc8fc\uc18c\uc640 \uac19\ub2e4(\uc571 \uc548 \ub9c1\ud06c\uc6a9)
 function gdScreen(nm) {
@@ -403,7 +471,7 @@ async function notifyParents(env, DB, cid, mk, all) {      // all: \ubc95\uc815\
     ? await DB.prepare("SELECT d.id id,d.ft ft,l.nm nm FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=? AND d.ft<>''").bind(cid).all()
     : await DB.prepare("SELECT d.id id,d.ft ft,l.nm nm FROM links l JOIN devices d ON d.id=l.pid JOIN gd g ON g.pid=l.pid AND g.v>=? WHERE l.cid=? AND d.ft<>''").bind(GD_VER, cid).all()).results || [];
   const now = Date.now();
-  if (rs.length) await DB.batch(rs.map((r) => DB.prepare("INSERT INTO lbs(t,cid,pid,k,src) VALUES(?,?,?,'n','g')").bind(now, cid, r.id)));
+  if (rs.length) await DB.batch(rs.map((r) => DB.prepare("INSERT INTO lbs(t,cid,pid,k,src) VALUES(?,?,?,'n'," + LBS_SRC + ")").bind(now, cid, r.id, cid)));
   await pushRows(env, DB, rs.map((r) => ({ id: r.id, ft: r.ft, data: Object.assign({ cid }, mk(r.nm || '')) })));
 }
 const who = (nm) => (nm ? ga(nm) : '\uac00\uc871\uad6c\uc131\uc6d0\uc774');
@@ -740,7 +808,7 @@ async function addCol(DB, table, col, ddl) {              // \uc61b \ud45c\uc5d0
   try { await DB.prepare('ALTER TABLE ' + table + ' ADD COLUMN ' + col + ' ' + ddl).run(); } catch (e) { /* \ub2e4\ub978 \uc694\uccad\uc774 \uba3c\uc800 \ub367\ubd99\uc600\ub2e4 */ }
 }
 // s424: \uc11c\ubc84\uac00 \uc0c8\ub85c \ub730 \ub54c\ub9c8\ub2e4 \ud45c \u00b7 \uc5f4 \ud655\uc778(\uc57d 70\ubc88)\uc744 \ud558\ub358 \uac83\uc744 '\ubc84\uc804 \ud55c \uc904 \ud655\uc778'\uc73c\ub85c \ubc14\uafe8\ub2e4. \ud45c \u00b7 \uc5f4\uc744 \uace0\uce58\uba74(\uc544\ub798 migrate) SCHEMA_V \ub3c4 \uc62c\ub824\uc57c \uc0c8 \uc11c\ubc84\uac00 \ub2e4\uc2dc \uc900\ube44\ud55c\ub2e4(\uc2dc\ud5d8\uc774 \uc9c0\ucf1c \uc900\ub2e4).
-const SCHEMA_V = 's460-2';
+const SCHEMA_V = 's469-1';
 async function init(DB) {
   if (ready) return;
   try {
@@ -794,7 +862,7 @@ async function migrate(DB) {
     DB.prepare('CREATE TABLE IF NOT EXISTS rtst(cid TEXT PRIMARY KEY, dla REAL NOT NULL, dlo REAL NOT NULL, dt INTEGER NOT NULL, cl INTEGER NOT NULL DEFAULT 0, rte INTEGER NOT NULL DEFAULT 0, rsa REAL, rso REAL, sn TEXT NOT NULL DEFAULT \'\', en TEXT NOT NULL DEFAULT \'\')'),      // \uc815\uc9c0 \ud310\uc815 \uc0c1\ud0dc
     DB.prepare('CREATE TABLE IF NOT EXISTS drafts(pid TEXT PRIMARY KEY, cid TEXT NOT NULL, pl TEXT NOT NULL DEFAULT \'\', la REAL NOT NULL, lo REAL NOT NULL, name TEXT NOT NULL DEFAULT \'\', hh INTEGER NOT NULL, mm INTEGER NOT NULL, days INTEGER NOT NULL, t INTEGER NOT NULL)'),
   ]);
-  await addCol(DB, 'loc', 'bt', 'INTEGER NOT NULL DEFAULT -1'); await addCol(DB, 'lbs', 'src', "TEXT NOT NULL DEFAULT 'g'");          // \uac00\uc871\uad6c\uc131\uc6d0 \ud3f0 \ubc30\ud130\ub9ac %(\ubaa8\ub974\uba74 -1)
+  await addCol(DB, 'loc', 'bt', 'INTEGER NOT NULL DEFAULT -1'); await addCol(DB, 'lbs', 'src', "TEXT NOT NULL DEFAULT 'g'"); await addCol(DB, 'devices', 'pl', "TEXT NOT NULL DEFAULT 'g'");          // \uac00\uc871\uad6c\uc131\uc6d0 \ud3f0 \ubc30\ud130\ub9ac %(\ubaa8\ub974\uba74 -1)
   await addCol(DB, 'loc', 'ch', 'INTEGER NOT NULL DEFAULT 0');           // \ucda9\uc804 \uc911\uc774\uba74 1
   await addCol(DB, 'rtst', 'od', 'INTEGER NOT NULL DEFAULT 0');            // s453: 30\ubd84 \ub118\uac8c \uba38\ubb3c\ub7ec \ub0af\uc120 \uacf3 \ud310\uc815\uc744 \ub9c8\ucce4\uc73c\uba74 1
   await DB.prepare('UPDATE rtst SET od=1 WHERE cl=1 AND od=0').run();     // s453: \uc774\ubbf8 \ub2eb\ud78c \uc815\uc9c0\ub294 \uc608\uc804 30\ubd84 \uaddc\uce59\uc73c\ub85c \ub0af\uc120 \uacf3 \ud310\uc815\uc744 \ub05d\ub0b8 \uac83 \u2014 \ubc30\ud3ec \uc9c1\ud6c4 \uac19\uc740 \uc54c\ub9bc\uc774 \ud55c \ubc88 \ub354 \ub098\uac00\uc9c0 \uc54a\uac8c
@@ -903,13 +971,20 @@ async function auth(req, DB, role) {
   const id = req.headers.get('x-id'), sec = req.headers.get('x-sec');
   if (!okId(id) || !okSec(sec)) return null;
   const ck = role + id + sec, hit = authOk.get(ck);
-  if (hit && hit > Date.now()) return id;
+  if (hit && hit > Date.now()) { await platFrom(req, DB, role, id); return id; }
   const r = await DB.prepare('SELECT sh FROM devices WHERE id=? AND role=?').bind(id, role).first();
   if (!r) return null;
   if (r.sh !== (await sha(sec))) return null;
   if (authOk.size >= AUTH_MAX) { let n = AUTH_MAX >> 3; for (const k of authOk.keys()) { authOk.delete(k); if (--n <= 0) break; } }          // s424: \uac00\ub4dd \ucc28\uba74 \uc804\ubd80 \uc9c0\uc6b0\uc9c0 \uc54a\uace0 \uc624\ub798\ub41c \uac83 1/8 \ub9cc(\uc804\ubd80 \uc9c0\uc6b0\uba74 \ud55c\uaebc\ubc88\uc5d0 \ub2e4\uc2dc \uc77d\ub290\ub77c \ubab0\ub9b0\ub2e4)
   authOk.set(ck, Date.now() + 300000);
+  await platFrom(req, DB, role, id);
   return id;
+}
+/** s469: \uac00\uc871\uad6c\uc131\uc6d0(role c) \uae30\uae30\uac00 x-plat(ios | android)\ub85c \uc54c\ub9ac\uba74 \ucde8\ub4dd\uacbd\ub85c\ub97c devices.pl \uc5d0 \ub9de\ucd98\ub2e4 \u2014 \uc2e4\ud328\ud574\ub3c4 \uc694\uccad\uc740 \ub9c9\uc9c0 \uc54a\ub294\ub2e4. */
+async function platFrom(req, DB, role, id) {
+  if (role !== 'c') return;
+  const pl = platOf(req.headers.get('x-plat'));
+  if (pl) { try { await platNote(DB, id, pl); } catch (e) { /* \uc774\uc804 \uac12\uc774 \uadf8\ub300\ub85c \ub0a8\ub294\ub2e4 */ } }
 }
 
 async function linkedCount(DB, cid) {
@@ -1747,6 +1822,7 @@ function legalPage(url, env) {
 async function handle(req, env, url) {
   const DB = wrapDB(env), now = Date.now(), p = url.pathname, m = req.method;
   if (m === 'GET' && (p === '/legal' || p.startsWith('/legal/'))) return legalPage(url, env);          // s430: \uacf5\uac1c \ucabd(DB \ub97c \uac74\ub4dc\ub9ac\uc9c0 \uc54a\ub294\ub2e4)
+  if (m === 'GET' && p === '/ios-test') return new Response(IOS_TEST_PAGE, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });          // s469: \uc544\uc774\ud3f0 \uc2dc\ud5d8 \ud654\uba74(DB \ub97c \uac74\ub4dc\ub9ac\uc9c0 \uc54a\ub294\ub2e4)
   await init(DB);
   billInit(env);
   if (p === '/admin/mx' && m === 'GET' && env.ADMIN_KEY) {          // s431: \uad00\ub9ac\uc790 \uc9c0\ud45c(\ud0a4\uac00 \uc5c6\uc73c\uba74 \uc774 \uae38\uc774 \uc5c6\ub2e4)
@@ -1773,8 +1849,13 @@ async function handle(req, env, url) {
     if (!okId(id) || !okSec(sec) || (role !== 'c' && role !== 'p')) return bad('\ud615\uc2dd\uc774 \ub9de\uc9c0 \uc54a\uc544\uc694');
     const sh = await sha(sec);
     const ex = await DB.prepare('SELECT sh,role FROM devices WHERE id=?').bind(id).first();
-    if (ex) return ex.sh === sh && ex.role === role ? J({ ok: true }) : bad('\uc774\ubbf8 \uc4f0\ub294 \uc544\uc774\ub514\uc608\uc694', 403);
-    await DB.prepare('INSERT INTO devices(id,role,sh,t) VALUES(?,?,?,?)').bind(id, role, sh, now).run();
+    const pl0 = platOf(body.pl) || platOf(req.headers.get('x-plat'));          // s469: \ucde8\ub4dd\uacbd\ub85c(\uc5c6\uc73c\uba74 g)
+    if (ex) {
+      if (ex.sh === sh && ex.role === role) { if (role === 'c' && pl0) { try { await platNote(DB, id, pl0); } catch (e) { /* \uc774\uc804 \uac12 \uc720\uc9c0 */ } } return J({ ok: true }); }
+      return bad('\uc774\ubbf8 \uc4f0\ub294 \uc544\uc774\ub514\uc608\uc694', 403);
+    }
+    await DB.prepare('INSERT INTO devices(id,role,sh,t,pl) VALUES(?,?,?,?,?)').bind(id, role, sh, now, role === 'c' && pl0 ? pl0 : 'g').run();
+    if (role === 'c' && pl0) platSeen.set(id, pl0);
     await mxAdd(DB, 'reg_' + role, now);
     return J({ ok: true });
   }
