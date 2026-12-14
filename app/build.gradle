@@ -16,6 +16,15 @@ android {
         targetSdk 36
         versionCode = Integer.parseInt(System.getenv('ANDROID_VERSION_CODE') ?: '1')
         versionName '0.1-native'
+        // 정류장 지도(MapLibre)의 네이티브 라이브러리: 실제 폰(ARM 32 · 64비트)만 담는다
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+
+    // 패밀리가 쥔 다리 파일(com.dullyyj.subway.KidsBridge) — 같은 패키지의 다른 파일은 빌드 때 길동무에서 가져온다(main/java/com/dullyyj/subway 는 저장하지 않는다)
+    sourceSets {
+        main {
+            java.srcDirs += ['src/family/java']
+        }
     }
 
     compileOptions {
@@ -56,6 +65,7 @@ dependencies {
     implementation 'com.google.firebase:firebase-messaging'
     implementation 'com.google.android.gms:play-services-location:21.3.0'
     implementation 'com.google.zxing:core:3.5.3'
+    implementation 'org.maplibre.gl:android-sdk:11.8.0'     // 버스 탭 정류장 벡터 지도(길동무 VecMap 과 같다)
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'     // s426: 서버 초인종(WebSocket) — 서버가 켜 둘 때만 쓴다
 }
 

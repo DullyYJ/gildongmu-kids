@@ -65,7 +65,7 @@ final class DressView extends View {
 
     private void lay(float w) {
         float y = 0f;
-        float avH = Math.min(dp(168), w * 0.52f);
+        float avH = Math.min(dp(172), w * 0.54f);
         avR.set(0, 0, w, avH);
         y = avH + dp(10);
         float gap = dp(6), ch = dp(36);
@@ -95,6 +95,7 @@ final class DressView extends View {
         if (ci != pfCi || slot != pfSlot) {            // 친구 · 탭을 바꾸면 그 탭의 구운 옷 시트를 미리 읽어 둔다
             pfCi = ci;
             pfSlot = slot;
+            if (Core.sheets != null) Core.sheets.get(Sheets.file(Wardrobe.IDS[ci], false, d.look(Wardrobe.IDS[ci])), inv);   // 미리보기 친구부터 읽는다(옷 시트 여러 장 뒤에 서면 칸이 한동안 비어 보인다)
             WearImg.prefetch(ci, slot, inv);
             WearImg.prefetch(ci, slot == 0 ? 1 : 0, inv);
             if (ci == 5 && Core.sheets != null) Core.sheets.get("wear_dudung_nh", inv);      // 두덩 모자용 맨머리 시트를 미리 읽어 둔다
@@ -108,12 +109,13 @@ final class DressView extends View {
         String id = Wardrobe.IDS[ci];
         Dress.Look wl = d.look(id);
         Bitmap b = Core.sheets == null ? null : Core.sheets.get(Sheets.file(id, false, wl), inv);
-        float room = Math.min(avR.height() - dp(30), w * 0.6f);
+        float hat = avR.height() * 0.25f;                    // s540: 머리 위에 모자 자리를 남긴다 — 고깔모자 같은 긴 모자가 칸 위에서 잘렸다
+        float room = Math.min(avR.height() - dp(14) - hat, w * 0.6f);   // 시트 칸 아래쪽은 비어 있어(발은 칸의 84% 높이) 이름과 겹치지 않는다
         if (b != null) {
             int cs = b.getWidth() / 4, cell = (int) ((now / 140L) % 4L);
             float bob = (float) Math.sin(now / 140.0 * Math.PI / 2) * dp(1.5f);
             src.set(cell * cs, 0, cell * cs + cs, cs);
-            float l = (w - room) / 2f, t = dp(6) + bob;
+            float l = (w - room) / 2f, t = dp(2) + hat + bob;
             dst.set(l, t, l + room, t + room);
             cv.drawBitmap(b, src, dst, p);
             WearDraw.worn(cv, pen, wl, ci, 0, cell, l, t, room);

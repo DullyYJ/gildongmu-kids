@@ -1176,6 +1176,10 @@ final class Engine {
             if (o.has("linked")) {
                 int nl = o.optInt("linked", linked);
                 boolean first = linked <= 0 && nl > 0;
+                if (nl > linked && !pairCode.isEmpty()) {            // s539-2: 새 가족이 연결됐다 = 그 비밀키는 서버에서 지워졌다 — 다 쓴 QR · 키는 화면에서도 내린다
+                    pairCode = "";
+                    pairExp = 0L;
+                }
                 linked = nl;
                 Poke.setCallOk(nl > 0);
                 store.put("lnk", String.valueOf(nl));
@@ -1189,6 +1193,9 @@ final class Engine {
     }
 
     /** 눌림·보내기를 서버로 보내고 돌려받은 새 화면으로 바꾼다. */
+    /** 대화 · 미션을 서버에 못 보냈을 때 화면에 알리는 일(화면 쪽이 넣는다). */
+    static volatile Runnable sendFail;
+
     private void kidAct(String v, String arg) {
         final JSONObject o = new JSONObject();
         put(o, "v", v);
@@ -1200,8 +1207,13 @@ final class Engine {
         Wire.EX.execute(new Runnable() {
             @Override
             public void run() {
-                if (!ensureReg()) return;
-                remGot(key, Kid.call("POST", "/c/act", o.toString(), cid, csec));
+                String r = ensureReg() ? Kid.call("POST", "/c/act", o.toString(), cid, csec) : null;
+                if (r == null) {                               // s540: 끊긴 때 보낸 대화 · 미션 단추가 아무 말 없이 사라졌다
+                    Runnable f = sendFail;
+                    if (f != null) f.run();
+                    return;
+                }
+                remGot(key, r);
             }
         });
     }
@@ -1745,7 +1757,7 @@ final class Engine {
         JSONObject bt = b("btns");
         put(bt, "items", it);
         a.put(bt);
-        a.put(b("text", "text", pairErr.isEmpty() ? (linked > 0 ? "연결된 가족 " + linked + "명이 내 위치를 볼 수 있어요." : "아직 연결된 가족이 없어요. 연결되기 전에는 위치가 서버에 저장되지 않아요.") : "서버에 연결하지 못했어요. 잠시 뒤에 다시 눌러 주세요.", "sub", "1"));
+        a.put(b("text", "text", pairErr.isEmpty() ? (linked > 0 ? "연결된 가족 " + linked + (loc ? "명이 내 위치를 볼 수 있어요." : "명이 있어요. 위치 공유를 켜면 내 위치를 볼 수 있어요.") : "아직 연결된 가족이 없어요. 연결되기 전에는 위치가 서버에 저장되지 않아요.") : "서버에 연결하지 못했어요. 잠시 뒤에 다시 눌러 주세요.", "sub", "1"));
         a.put(b("gap", "h", "10"));
         a.put(legalLinks());
         JSONArray it2 = new JSONArray();

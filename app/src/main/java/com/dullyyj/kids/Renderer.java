@@ -258,6 +258,7 @@ private void swipeBy(int dir) {
     /** 동의 창 내용(블록 목록 JSON)을 보여 준다. 빈 글이면 창을 내린다. */
     /** 처음 동의 창(닫을 수 없는 창)은 카드 사이 · 안쪽 여백을 줄여 한 화면에 다 들어오게 한다. */
     private boolean snug;
+    private boolean sheetDismissible;
 
     void consent(String json, boolean dismissible) {
         snug = !dismissible;
@@ -271,6 +272,8 @@ private void swipeBy(int dir) {
         } catch (Exception e) {
             return;
         }
+        // s540: 창을 다시 쓰면 닫힘 설정이 앞의 것 그대로 남는다 — 관리 창(바깥을 누르면 닫힘)에서 동의 철회하면 동의 창도 닫혀 버렸다. 종류가 다르거나 이미 닫힌 창은 새로 연다
+        if (sheet != null && (sheetDismissible != dismissible || !sheet.isShowing())) closeConsent();
         if (sheet == null) openConsent(dismissible);
         if (sheet == null || sheetCol == null) return;
         final int sy = sheetScroll.getScrollY();
@@ -353,6 +356,7 @@ private void swipeBy(int dir) {
             w.setDimAmount(0.45f);
             w.setWindowAnimations(android.R.style.Animation_Dialog);
             sheet = d;
+            sheetDismissible = dismissible;
             d.show();
         } catch (Throwable t) {
             sheet = null;

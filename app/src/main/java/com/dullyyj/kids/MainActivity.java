@@ -205,6 +205,17 @@ public class MainActivity extends Activity {
         outerV = outer;
         setContentView(outer);
         registerBack();
+        Engine.sendFail = new Runnable() {
+            @Override
+            public void run() {
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (running) android.widget.Toast.makeText(MainActivity.this, "보내지 못했어요. 연결을 확인하고 다시 해 주세요", android.widget.Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        };
         if (b == null) OpenHost.show(this); // 켤 때 오프닝: 길동무와 똑같은 한 갈래(OpenHost) — 시간대 · 날씨 · 친구 · 움직임이 같다
     }
 
