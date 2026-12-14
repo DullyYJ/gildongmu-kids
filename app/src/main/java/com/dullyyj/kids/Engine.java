@@ -161,7 +161,10 @@ final class Engine {
             s.put("cid", a);
         }
         cid = a;
-        try { linked = Integer.parseInt(s.get("lnk", "0")); } catch (Exception e) { linked = 0; }          // 마지막으로 안 연결 수(서버 답을 받기 전에도 호출 단추가 맞게 보이게)
+        try { linked = Integer.parseInt(s.get("lnk", "0")); } catch (Exception e) { linked = 0; }
+        unPend = s.get("unp", "");                                   // s542: 아직 서버에 전하지 못한 연결 끊기(앱을 다시 켜도 이어서 보낸다)
+        try { fam = new JSONArray(s.get("fam", "[]")); } catch (Exception e) { fam = new JSONArray(); }
+
         Poke.setCallOk(linked > 0);
         String b = s.get("csec", "");
         if (b == null || b.isEmpty()) {
@@ -184,6 +187,7 @@ final class Engine {
             }
         });
         wearTell();                                   // 앱을 켠 뒤에도 한 번: 서버가 모르는 모습이면 올린다(옛 앱에서 꾸민 것 · 지난번 통신이 끊겼던 것)
+        if (!unPend.isEmpty()) unlinkSend();                       // s542: 지난번에 못 전한 끊기 — 켜자마자 다시 보낸다(동의를 철회해 기다림이 멈춘 뒤에도)
     }
 
     private long wearChg = 0L, wearTry = 0L;
@@ -1046,6 +1050,11 @@ final class Engine {
     /** 서버가 준 상태(알림 · 남은 거리 · 응원문구 · 안내 · 미션 화면)를 받아 둔다. 바뀐 것만 화면이 다시 그려진다. */
     private void absorb(JSONObject o) {
         if (o.has("rev")) svRev = o.optInt("rev", svRev);
+        if (o.has("fam")) {                                          // s542: 연결된 가족 목록(한 명씩 끊기) — 아직 끊는 중인 가족은 빼고 보인다
+            JSONArray f = o.optJSONArray("fam"), keep = new JSONArray();
+            if (f != null) for (int i = 0; i < f.length(); i++) { JSONObject m = f.optJSONObject(i); if (m != null && !unPendHas(m.optString("k", ""))) keep.put(m); }
+            if (!keep.toString().equals(fam.toString())) { fam = keep; store.put("fam", fam.toString()); dirty = true; }
+        }
         if (o.has("stars")) {
             JSONObject p = o.optJSONObject("prompt");
             String pid = p == null ? "" : p.optString("id", "");
@@ -1175,6 +1184,10 @@ final class Engine {
             absorb(o);
             if (o.has("linked")) {
                 int nl = o.optInt("linked", linked);
+                if (!unPend.isEmpty()) {                             // s542: 끊기를 아직 서버에 못 전했다 — 서버 답(옛 연결 수)으로 연결을 되살리지 않고 다시 보낸다
+                    nl = "*".equals(unPend) ? 0 : Math.min(nl, fam.length());
+                    unlinkSend();
+                }
                 boolean first = linked <= 0 && nl > 0;
                 if (nl > linked && !pairCode.isEmpty()) {            // s539-2: 새 가족이 연결됐다 = 그 비밀키는 서버에서 지워졌다 — 다 쓴 QR · 키는 화면에서도 내린다
                     pairCode = "";
@@ -1282,13 +1295,81 @@ final class Engine {
         store.put("lnk", "0");
         pairCode = "";
         pairExp = 0L;
+        fam = new JSONArray();
+        store.put("fam", "[]");
         dirty = true;
+        unPend = "*";
+        store.put("unp", unPend);
+        unlinkSend();
+    }
+
+    // ───── s542: 연결 끊기를 서버가 받을 때까지 보낸다(끊긴 인터넷에서 끊어도 서버에 연결이 남지 않게) ─────
+    private String unPend = "";
+    private JSONArray fam = new JSONArray();
+    private volatile boolean unBusy = false;
+    private long unTry = 0L;
+
+    private boolean unPendHas(String k) {
+        if (unPend.isEmpty() || k.isEmpty()) return false;
+        if ("*".equals(unPend)) return true;
+        for (String x : unPend.split(",")) if (x.equals(k)) return true;
+        return false;
+    }
+
+    /** 가족 한 명만 끊는다(관리 화면). */
+    private void kidUnlinkOne(String k) {
+        if (k.isEmpty() || "*".equals(unPend) || unPendHas(k)) return;
+        JSONArray keep = new JSONArray();
+        for (int i = 0; i < fam.length(); i++) { JSONObject m = fam.optJSONObject(i); if (m != null && !k.equals(m.optString("k", ""))) keep.put(m); }
+        fam = keep;
+        store.put("fam", fam.toString());
+        unPend = unPend.isEmpty() ? k : unPend + "," + k;
+        store.put("unp", unPend);
+        linked = Math.max(0, Math.min(linked - 1, fam.length()));
+        store.put("lnk", String.valueOf(linked));
+        Poke.setCallOk(linked > 0);
+        dirty = true;
+        unlinkSend();
+    }
+
+    /** 남은 끊기를 서버에 보낸다(30초에 한 번까지). 서버가 받은 것만 지운다. */
+    synchronized void unlinkSend() {
+        if (unPend.isEmpty() || unBusy) return;
+        long now = System.currentTimeMillis();
+        if (now - unTry < 30000L && unTry > 0L) return;
+        unTry = now;
+        unBusy = true;
+        final String todo = unPend;
         Wire.EX.execute(new Runnable() {
             @Override
             public void run() {
-                if (ensureReg()) Kid.call("POST", "/c/unlink", "{}", cid, csec);
+                java.util.List<String> done = new java.util.ArrayList<String>();
+                try {
+                    if (ensureReg()) {
+                        for (String k : "*".equals(todo) ? new String[] {"*"} : todo.split(",")) {
+                            JSONObject b = new JSONObject();
+                            if (!"*".equals(k)) b.put("p", k);
+                            String r = Kid.call("POST", "/c/unlink", b.toString(), cid, csec);
+                            if (r != null && new JSONObject(r).optBoolean("ok", false)) done.add(k);
+                        }
+                    }
+                } catch (Exception ignored) { }
+                unlinkDone(done);
             }
         });
+    }
+
+    private synchronized void unlinkDone(java.util.List<String> done) {
+        unBusy = false;
+        if (done.isEmpty()) return;
+        if (done.contains("*")) unPend = "";
+        else {
+            StringBuilder sb = new StringBuilder();
+            for (String x : unPend.split(",")) if (!x.isEmpty() && !done.contains(x)) { if (sb.length() > 0) sb.append(','); sb.append(x); }
+            unPend = sb.toString();
+        }
+        store.put("unp", unPend);
+        unTry = 0L;
     }
 
     /** 정확한 위치를 서버에 올린다. 서버는 연결된 부모가 있을 때만, 가장 최근 한 건만 둔다. */
@@ -1757,6 +1838,22 @@ final class Engine {
         JSONObject bt = b("btns");
         put(bt, "items", it);
         a.put(bt);
+        if (fam.length() > 0) {                                      // s542: 연결된 가족 한 명씩 — 안 쓰는 폰(앱을 지웠다 다시 깐 옛 폰)을 아이가 직접 끊는다
+            a.put(b("gap", "h", "6"));
+            for (int i = 0; i < fam.length(); i++) {
+                JSONObject m = fam.optJSONObject(i);
+                if (m == null) continue;
+                String nm = m.optString("nm", "");
+                long ls = m.optLong("ls", 0L);
+                String when = ls <= 0L ? "" : (System.currentTimeMillis() - ls < 86400000L ? " · 오늘 씀" : " · " + ((System.currentTimeMillis() - ls) / 86400000L) + "일 전에 씀");
+                a.put(b("text", "text", (nm.isEmpty() ? "가족 " + (i + 1) : nm) + when, "sub", "1"));
+                JSONArray one = new JSONArray();
+                one.put(b("i", "label", (nm.isEmpty() ? "이 가족" : nm) + " 연결 끊기", "act", "pair.un1:" + m.optString("k", ""), "on", "0"));
+                JSONObject b1 = b("btns");
+                put(b1, "items", one);
+                a.put(b1);
+            }
+        }
         a.put(b("text", "text", pairErr.isEmpty() ? (linked > 0 ? "연결된 가족 " + linked + (loc ? "명이 내 위치를 볼 수 있어요." : "명이 있어요. 위치 공유를 켜면 내 위치를 볼 수 있어요.") : "아직 연결된 가족이 없어요. 연결되기 전에는 위치가 서버에 저장되지 않아요.") : "서버에 연결하지 못했어요. 잠시 뒤에 다시 눌러 주세요.", "sub", "1"));
         a.put(b("gap", "h", "10"));
         a.put(legalLinks());
@@ -1894,6 +1991,8 @@ final class Engine {
             kidPair();
         } else if (v.equals("pair.unlink") && mg == 4) {
             kidUnlink();
+        } else if (v.startsWith("pair.un1:") && mg == 4) {
+            kidUnlinkOne(v.substring(9));
         } else if (v.equals("chat.send")) {
             String s = arg == null ? "" : arg.trim();
             if (s.length() > CHAT_MAX_LEN) s = s.substring(0, CHAT_MAX_LEN);
