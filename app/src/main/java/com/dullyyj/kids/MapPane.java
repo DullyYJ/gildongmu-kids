@@ -73,6 +73,10 @@ final class MapPane extends LinearLayout {
     private double[] busPin;
     private long busAt = 0L;
     private boolean busShown = false, busTicking = false;
+    // 길동무 s505: 다른 탭(아래 탭 · 버스/지하철)을 다녀오면 받아 둔 도착정보로 시간만 줄인다 — 받은 지 5분까지는 다시 받지 않는다. 55m 넘게 옮겨 갔으면 새로 받는다.
+    private static final long BUS_HOLD_MS = 300000L, BUS_ARR_RETRY_MS = 8000L;
+    private long busOkAt = -1L, busHoldAt = -1L;         // 다 받은 마지막 시각 · 들고 있는 중인 것(그 뒤 새로 받으면 busAt 이 바뀌어 저절로 풀린다)
+    private double[] busFrom;                            // 그 도착정보를 받을 때의 내 위치
     private String lastBusJs = "";
     private final LinkedHashMap<String, String> needRes = new LinkedHashMap<String, String>();
     private int busRound = 0;
@@ -218,11 +222,31 @@ void setTheme(String t) {
         note.setTextColor(p[4]);
     }
 
+    private void busHold() {
+        if ("bus".equals(mode)) busHoldAt = busAt > 0L && busAt == busOkAt ? busAt : -1L;
+    }
+
+    private boolean busHeld() {
+        if (busHoldAt <= 0L || busAt != busHoldAt || System.currentTimeMillis() - busAt >= BUS_HOLD_MS) return false;
+        double[] now = Core.engine.hasFix() ? Core.engine.where() : null;
+        if (now == null || busFrom == null) return true;
+        float[] d = new float[1];
+        android.location.Location.distanceBetween(busFrom[0], busFrom[1], now[0], now[1], d);
+        return d[0] <= 55f;
+    }
+
+    /** 다른 탭으로 가서 이 화면이 가려질 때 — 돌아오면 받아 둔 것을 그대로 쓴다. */
+    @Override
+    protected void onVisibilityChanged(View changed, int visibility) {
+        super.onVisibilityChanged(changed, visibility);
+        if (visibility != View.VISIBLE) busHold();
+    }
+
     /** 노선도 탭이 보일 때마다 부른다 — 처음이면 자료와 머리 화면을 받아 온다. */
     void onShow() {
         if ("bus".equals(mode)) {
             if (!headLoaded) loadHead(null, null, null);
-            if (System.currentTimeMillis() - busAt > pollStale) loadBus(busAt > 0L);
+            if (!busHeld() && System.currentTimeMillis() - busAt > pollStale) loadBus(busAt > 0L);
             busTickStart();
             return;
         }
@@ -242,6 +266,7 @@ return ("bus".equals(mode) ? "b" : "s") + "|" + flt + "|" + theme;
 private void setMode(String m) {
 if (m.equals(mode)) return;
 closeSheet();
+busHold();                                             // 버스에서 나갈 때 — 곧 돌아오면 시간만 줄인다
 final boolean b = "bus".equals(m);
 View outV;
 if (b) outV = (metro != null && metro.getVisibility() == View.VISIBLE) ? (View) metro : (View) note;
@@ -258,9 +283,11 @@ loadHead(null, null, null);
 }
 View inV;
 if (b) {
+if (!busHeld()) {
 busSel = -1;
 busAt = 0L;
 loadBus(false);
+}
 inV = busShown && Core.engine.hasFix() ? (View) bus : (View) note;
 busTickStart();
 } else {
@@ -729,6 +756,8 @@ head.setScreen(sc, true);
                 }
                         busShown = true;
                         busAt = System.currentTimeMillis();
+                        busOkAt = needNext.isEmpty() || busRound >= 4 ? busAt : -1L;      // 더 받을 것이 남은 화면은 들고 있지 않는다
+                        busFrom = g;
                 busNeedKick();
                     }
                 });
@@ -745,7 +774,8 @@ head.setScreen(sc, true);
                 busTickStart();
                 return;
             }
-            if (System.currentTimeMillis() - busAt > pollStale) loadBus(true);
+            long age = System.currentTimeMillis() - busAt;
+            if (!busHeld() && (age > pollStale || age >= BUS_ARR_RETRY_MS && bus.arrStale())) loadBus(true);      // '확인 중'이 된 숫자가 있으면 박자를 기다리지 않는다
             busTickStart();
         }
     };
@@ -829,7 +859,10 @@ head.setScreen(sc, true);
             return null;
         }
         String b = Wire.get(u, 7000);
-        if ((b == null || b.length() == 0) && alt.length() > 0) b = Wire.get(alt, 6000);
+        if (alt.length() > 0) {                                  // 공공 API: 오류 봉투면 다른 길로, 그것도 오류면 못 받은 것
+            if (!busOk(b)) b = Wire.get(alt, 6000);
+            if (!busOk(b)) return "";
+        }
         return b;
     }
 
@@ -1560,12 +1593,14 @@ head.setScreen(sc, true);
 
     private static final String[] BUS_ERR = {"OpenAPI_ServiceResponse", "cmmMsgHeader", "SERVICE_KEY_IS_NOT_REGISTERED_ERROR", "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR"};
 
+    private static final java.util.regex.Pattern BUS_CODE99 = java.util.regex.Pattern.compile("\"resultCode\"\\s*:\\s*\"?99\"?\\s*[,}]");
+
     /** 공공 API 오류 봉투(짧은 본문)가 아닌 정상 본문인가. */
     private static boolean busOk(String b) {
         if (b == null || b.isEmpty()) return false;
         if (b.length() > 4000) return true;
         for (String m : BUS_ERR) if (b.indexOf(m) >= 0) return false;
-        return true;
+        return !BUS_CODE99.matcher(b).find();                    // 인천 BIS '가용한 세션 없음' — HTTP 200 · resultCode 99
     }
 
     /**
@@ -1618,10 +1653,13 @@ head.setScreen(sc, true);
         }
     }
 
+    private static final long BR_POLL_MS = 60000L, BR_TICK_MS = 10000L;
+
     /**
      * 노선 상세 시트(길동무 ShellActivity.openBusRoute/brRound/brFetchOne 과 같은 길): 계산·문구·배치는 모두 서버(part "br").
      * 서버가 'need' 로 남긴 주소(정류장 표 · 버스 위치)는 각각 따로 동시에 받아, 오는 대로 바로 다시 묻고 다시 그린다(표가 오면 위치를 기다리지 않고 그린다).
-     * 정류장 표는 이 기기에 7일 두었다가 다음엔 바로 쓰고, 버스 위치만 새로 받는다. 8초마다 위치만 새로 받는다.
+     * 정류장 표는 이 기기에 7일 두었다가 다음엔 바로 쓰고, 버스 위치만 새로 받는다. 위치는 1분에 한 번 받고,
+     * 그 사이 10초마다 받은 뒤 지난 초(el)를 서버에 보내 버스를 앞으로 옮긴 화면만 다시 받는다(길동무 s529 · 공공 API 는 부르지 않는다).
      * 패밀리 앱은 출발·도착을 고르지 않으므로 np:1 로 줄 선택 단추를 뺀다.
      */
     private final class BrSheet {
@@ -1632,6 +1670,7 @@ head.setScreen(sc, true);
         int req = 0, retryN = 0;
         boolean shown = false, busy = false, ticking = false, cached = false, cachePut = false;
         long busyAt = 0L;
+        long posAt = 0L, pollAt = 0L;                       // 버스 위치를 받은 시각 · 마지막으로 부탁한 시각
         double[] me;
         final LinkedHashMap<String, String> res = new LinkedHashMap<String, String>();
         final HashSet<String> flight = new HashSet<String>();            // 지금 받는 중인 주소 열쇠(같은 것을 두 번 받지 않는다) — 메인 스레드에서만
@@ -1728,6 +1767,7 @@ head.setScreen(sc, true);
                             }
                             busy = true;
                             busyAt = System.currentTimeMillis();
+                            pollAt = busyAt;
                             if (cached && !pk.isEmpty() && !pu.isEmpty() && pu.length() < 600) {      // 표를 기기에 둔 노선은 버스 위치도 서버 답을 기다리지 않고 바로(표를 그리는 통신과 동시에) 받는다
                                 flight.add(pk);
                                 fetchOne(pk, pu, false, true);
@@ -1829,6 +1869,7 @@ head.setScreen(sc, true);
                 retryN = 0;
                 busy = true;
                 busyAt = System.currentTimeMillis();
+                pollAt = busyAt;
                 round(false);
             }
         }
@@ -1853,6 +1894,7 @@ head.setScreen(sc, true);
                 }
                 b.put("sel", -1);
                 b.put("np", 1);
+                if (posAt > 0L && (res.containsKey("gp") || res.containsKey("tp"))) b.put("el", Math.max(0L, Math.min(600L, (System.currentTimeMillis() - posAt) / 1000L)));
                 JSONObject rs = new JSONObject();
                 for (Map.Entry<String, String> e : res.entrySet()) rs.put(e.getKey(), e.getValue());
                 b.put("res", rs);
@@ -2020,7 +2062,8 @@ head.setScreen(sc, true);
                                 round(false);
                                 return;
                             }
-                            if (pl && got.isEmpty()) {                     // 8초 갱신이 비면 버린다 — 보던 위치를 그대로
+                            if (k.endsWith("p") && !got.isEmpty()) posAt = System.currentTimeMillis();
+                            if (pl && got.isEmpty()) {                     // 위치 갱신이 비면 버린다 — 보던 위치를 그대로
                                 if (flight.isEmpty()) busy = false;
                                 return;
                             }
@@ -2041,19 +2084,24 @@ head.setScreen(sc, true);
                 if (!busy && shown && !stnJson.isEmpty() && MapPane.this.isShown()) {
                     busy = true;
                     busyAt = System.currentTimeMillis();
-                    res.remove("gp");
-                    res.remove("tp");
-                    round(true);
+                    if (busyAt - pollAt >= BR_POLL_MS || !res.containsKey("gp") && !res.containsKey("tp")) {
+                        pollAt = busyAt;
+                        res.remove("gp");
+                        res.remove("tp");
+                        round(true);
+                    } else {
+                        round(false);                              // 1분이 안 됐으면 받은 위치를 지난 시간만큼 옮겨 그리기만
+                    }
                 }
                 arm();
             }
         };
 
-        /** 8초마다 버스 위치만 새로 받는다(길동무 BR_POLL_MS). */
+        /** 10초마다 다시 그린다 — 버스 위치를 새로 받는 것은 1분에 한 번(길동무 BR_TICK_MS · BR_POLL_MS). */
         void arm() {
             if (ticking || !alive) return;
             ticking = true;
-            ui.postDelayed(tick, 8000L);
+            ui.postDelayed(tick, BR_TICK_MS);
         }
     }
 
