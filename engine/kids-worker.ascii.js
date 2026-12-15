@@ -521,6 +521,7 @@ async function callRequest(env, DB, cid, body, now) {
   const linked = await linkedCount(DB, cid);
   if (linked === 0) return { ok: true, linked: 0 };
   const np = await pushable(DB, cid, k === 'sos');                     // \uc54c\ub9bc\uc744 \ubc1b\uc744 \uc218 \uc788\ub294 \ubd80\ubaa8 \uc218(0 \uc774\uba74 \uac00\uc871\uad6c\uc131\uc6d0 \uc571\uc774 \uc548\ub0b4\ud55c\ub2e4)
+  const npw = np ? '' : (await pushable(DB, cid, true)) ? 'gd' : 'ft';          // s543: \ubabb \ubc1b\ub294 \uae4c\ub2ed \u2014 gd \ubd80\ubaa8 \ud655\uc778 \uc804 \u00b7 ft \ubd80\ubaa8 \ud3f0 \uc54c\ub9bc \uaebc\uc9d0(\uc571\uc774 \ub9de\ub294 \uae00\uc744 \ubcf4\uc778\ub2e4)
   let la = Number(body.la), lo = Number(body.lo);
   let has = body.la != null && body.lo != null && Number.isFinite(la) && Number.isFinite(lo) && Math.abs(la) <= 85 && Math.abs(lo) <= 180 && (la || lo);
   if (!has) { const l = await DB.prepare('SELECT la,lo,t FROM loc WHERE cid=?').bind(cid).first(); if (l && now - l.t < 30 * 60000) { la = l.la; lo = l.lo; has = true; } }
@@ -534,7 +535,7 @@ async function callRequest(env, DB, cid, body, now) {
     return { ok: true, linked };
   }
   const last = await DB.prepare('SELECT id,t,st FROM calls WHERE cid=? AND k=? ORDER BY t DESC LIMIT 1').bind(cid, k).first();
-  if (last && last.st !== 2 && now - last.t < CALL_GAP[k]) return { ok: true, id: last.id, dup: 1, linked, np };
+  if (last && last.st !== 2 && now - last.t < CALL_GAP[k]) return { ok: true, id: last.id, dup: 1, linked, np, npw };
   const place = has ? await nearPlaceName(DB, cid, la, lo) : '';
   const keep = has && k !== 'arr';                                      // \ub3c4\ucc29 \uc54c\ub9bc\uc740 \uc88c\ud45c\ub97c \ub0a8\uae30\uc9c0 \uc54a\ub294\ub2e4(\uc7a5\uc18c \uc774\ub984\ub9cc)
   const opened = k === 'arr' ? null : await DB.prepare('SELECT id FROM calls WHERE cid=? AND k=? AND st IN (0,1) AND t>? ORDER BY t DESC LIMIT 1').bind(cid, k, now - CALL_OPEN_MS).first();
@@ -554,7 +555,7 @@ async function callRequest(env, DB, cid, body, now) {
     ? { k: 'sos', title: '\ud83d\udea8 \uae34\uae09 \ud638\ucd9c', body: who(nm) + ' \uae34\uae09 \ud638\ucd9c\uc744 \ud588\uc5b4\uc694. \uc9c0\uae08 \uae38\ub3d9\ubb34\ub97c \uc5f4\uc5b4 \ud655\uc778\ud574 \uc8fc\uc138\uc694', tag: 'sos' }
     : k === 'pick' ? { k: 'pick', title: '\uae38\ub3d9\ubb34', body: who(nm) + ' \ub370\ub9ac\ub7ec \uc640 \ub2ec\ub77c\uace0 \ud574\uc694' + near, tag: 'pick' }
       : { k: 'arr', title: '\uae38\ub3d9\ubb34', body: who(nm) + ' \uc548\uc804\ud558\uac8c \ub3c4\ucc29\ud588\ub2e4\uace0 \uc54c\ub838\uc5b4\uc694' + near + ' \u00b7 ' + clock(now), tag: 'arr' })), k === 'sos'));
-  return { ok: true, id, linked, np };
+  return { ok: true, id, linked, np, npw };
 }
 /** \uac19\uc740 \uc77c\uc744 \ub450 \ubc88 \ubcf4\ub0b4\uc9c0 \uc54a\ub294\ub2e4(\ube44\ud2b8\uac00 \ucc98\uc74c \ucf1c\uc9c8 \ub54c\ub9cc true) */
 async function once(DB, id, bit) {
@@ -640,11 +641,13 @@ function wipeStmts(DB, cid) {
 }
 async function wipeChild(DB, cid) { await DB.batch(wipeStmts(DB, cid)); }
 /** s542: 30\uc77c \ub118\uac8c \uc11c\ubc84\uc5d0 \uc624\uc9c0 \uc54a\uc740 \uae30\uae30(\uc9c0\uc6b4 \uc571 \u00b7 \ub2e4\uc2dc \uae50 \uc571\uc758 \uc61b \uae30\uae30)\uc758 \uc5f0\uacb0\uc744 \uc815\ub9ac\ud55c\ub2e4. \ub0a8\uc740 \uc5f0\uacb0\uc774 \uc5c6\uc73c\uba74 \uadf8 \uac00\uc871\uad6c\uc131\uc6d0\uc758 \uae30\ub85d\ub3c4 \uc9c0\uc6b4\ub2e4. */
-async function pruneStale(DB, now) {
+async function pruneStale(DB, now, env) {
   const old = now - GONE_MS;
-  const rows = (await DB.prepare('SELECT l.cid cid, l.pid pid FROM links l JOIN devices p ON p.id=l.pid JOIN devices c ON c.id=l.cid WHERE p.ls<? OR c.ls<? LIMIT 200').bind(old, old).all()).results || [];
+  const rows = (await DB.prepare('SELECT l.cid cid, l.pid pid, p.ft ft, p.ls pls FROM links l JOIN devices p ON p.id=l.pid JOIN devices c ON c.id=l.cid WHERE p.ls<? OR c.ls<? LIMIT 200').bind(old, old).all()).results || [];
   if (!rows.length) return 0;
   await DB.batch(rows.map((r) => DB.prepare('DELETE FROM links WHERE cid=? AND pid=?').bind(r.cid, r.pid)));
+  const told = rows.filter((r) => r.ft && r.pls >= old);          // s543: \uac00\uc871\uad6c\uc131\uc6d0 \ud3f0\uc774 30\uc77c \ub118\uac8c \uc548 \uc640\uc11c \uc815\ub9ac\ub41c \uc5f0\uacb0 \u2014 \uc4f0\uace0 \uc788\ub294 \ubd80\ubaa8\ub294 \uc65c \uc0ac\ub77c\uc84c\ub294\uc9c0 \uc54c\ub9bc\uc73c\ub85c \uc548\ub2e4
+  if (env && told.length) { try { await pushRows(env, DB, told.map((r) => ({ id: r.pid, ft: r.ft, data: { k: 'unlink', cid: r.cid, title: '\uae38\ub3d9\ubb34 \ud328\ubc00\ub9ac', body: '\uac00\uc871\uad6c\uc131\uc6d0 \ud3f0\uc774 30\uc77c \ub118\uac8c \uc4f0\uc774\uc9c0 \uc54a\uc544 \uc5f0\uacb0\uc744 \uc815\ub9ac\ud588\uc5b4\uc694', tag: 'unlink' } }))); } catch (e) { /* \uc54c\ub9bc\uc774 \uc815\ub9ac\ub97c \ub9c9\uc9c0 \uc54a\ub294\ub2e4 */ } }
   const cids = [...new Set(rows.map((r) => r.cid))];
   for (const cid of cids) {
     if ((await linkedCount(DB, cid)) === 0) await wipeChild(DB, cid);
@@ -652,20 +655,20 @@ async function pruneStale(DB, now) {
   }
   return rows.length;
 }
-async function pruneOld(DB, now) {
+async function pruneOld(DB, now, env) {
   if (now - prunedOldAt < 10 * 60000) return;
   prunedOldAt = now;
-  await DB.batch([DB.prepare('DELETE FROM calls WHERE t<?').bind(now - CALL_KEEP), DB.prepare('DELETE FROM subs WHERE exp<?').bind(now - 400 * DAY), DB.prepare('DELETE FROM routes WHERE t1<?').bind(now - RT_MAX_AGE), DB.prepare('DELETE FROM stops WHERE t<?').bind(now - STRANGE_KEEP), DB.prepare('DELETE FROM zt WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM drafts WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM lbs WHERE t<?').bind(now - LBS_KEEP), DB.prepare('DELETE FROM cons WHERE t<?').bind(now - 2 * LBS_KEEP),
+  await DB.batch([DB.prepare('DELETE FROM calls WHERE t<?').bind(now - CALL_KEEP), DB.prepare('DELETE FROM subs WHERE exp<?').bind(now - 400 * DAY), DB.prepare('DELETE FROM routes WHERE t1<?').bind(now - RT_MAX_AGE), DB.prepare('DELETE FROM stops WHERE t<?').bind(now - STRANGE_KEEP), DB.prepare('DELETE FROM zt WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM drafts WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM lbs WHERE t<?').bind(now - LBS_KEEP), DB.prepare('DELETE FROM cons WHERE t<? AND cid NOT IN (SELECT cid FROM links)').bind(now - 2 * LBS_KEEP),          /* s543: \ub3d9\uc758\ub294 \uc571\uc774 \ud55c \ubc88\ub9cc \ubcf4\ub0b4\ubbc0\ub85c, \uc544\uc9c1 \uc5f0\uacb0\ub41c \uac00\uc871\uad6c\uc131\uc6d0\uc758 \ub3d9\uc758 \uae30\ub85d\uc740 \uc624\ub798\ub3fc\ub3c4 \uc9c0\uc6b0\uc9c0 \uc54a\ub294\ub2e4 */
     // s542: \ubcf4\uad00 \uae30\uac04(\ub300\ud654 7\uc77c \u00b7 \uc704\uce58 \uae30\ub85d \u00b7 \ud65c\ub3d9 3\uc77c)\uc740 \uc571\uc744 \uc548 \uc4f0\ub294 \uac00\uc871\uad6c\uc131\uc6d0\uc5d0\uac8c\ub3c4 \uc9c0\ud0a8\ub2e4 \u2014 \uc804\uc5d0\ub294 \uadf8 \uac00\uc871\uad6c\uc131\uc6d0\uc774 \uc571\uc744 \uc4f8 \ub54c\ub9cc \uc9c0\uc6cc\uc838 \uc624\ub798\ub41c \uae30\ub85d\uc774 \ub0a8\uc558\ub2e4
     DB.prepare('DELETE FROM chat WHERE t<?').bind(now - CHAT_KEEP), DB.prepare('DELETE FROM locs WHERE t<?').bind(now - TRAIL_KEEP), DB.prepare('DELETE FROM evs WHERE t<?').bind(now - EV_KEEP),
     DB.prepare('DELETE FROM loc WHERE cid NOT IN (SELECT cid FROM links)'), DB.prepare('DELETE FROM codes WHERE exp<?').bind(now)]);
-  try { await pruneStale(DB, now); } catch (e) { /* \ub2e4\uc74c \ucc28\ub840\uc5d0 \ub2e4\uc2dc */ }          // \uc4f0\ub2e4 \ub9cc \uc7a5\uc18c \ub4f1\ub85d \u00b7 \uace0\uce58\uae30 \uc784\uc2dc\ubcf8(\uc8fc\uc18c \uac80\uc0c9\uc5b4 \ud3ec\ud568)\uc740 \ud558\ub8e8 \ub4a4 \uc9c0\uc6b4\ub2e4
+  try { await pruneStale(DB, now, env); } catch (e) { /* \ub2e4\uc74c \ucc28\ub840\uc5d0 \ub2e4\uc2dc */ }          // \uc4f0\ub2e4 \ub9cc \uc7a5\uc18c \ub4f1\ub85d \u00b7 \uace0\uce58\uae30 \uc784\uc2dc\ubcf8(\uc8fc\uc18c \uac80\uc0c9\uc5b4 \ud3ec\ud568)\uc740 \ud558\ub8e8 \ub4a4 \uc9c0\uc6b4\ub2e4
 }
 async function cron(env) {
   const DB = wrapDB(env), now = Date.now();
   await init(DB);
   await tripsCron(env, DB, now);
-  try { await pruneOld(DB, now); } catch (e) { /* \uc815\ub9ac\uac00 \uc54c\ub9bc\uc744 \ub9c9\uc9c0 \uc54a\ub294\ub2e4 */ }
+  try { await pruneOld(DB, now, env); } catch (e) { /* \uc815\ub9ac\uac00 \uc54c\ub9bc\uc744 \ub9c9\uc9c0 \uc54a\ub294\ub2e4 */ }
   try { await encMigrate(env); } catch (e) { /* \uc61b \uc88c\ud45c \uc554\ud638\ud654 \uc62e\uae30\uae30\ub294 \uc54c\ub9bc\uc744 \ub9c9\uc9c0 \uc54a\ub294\ub2e4 */ }
   try { await mxSnap(DB, now); } catch (e) { /* \uc9c0\ud45c \uc810\uac80\uc774 \uc54c\ub9bc\uc744 \ub9c9\uc9c0 \uc54a\ub294\ub2e4 */ }
   try { await safetyCron(env, DB, now, (u) => fetch(u)); } catch (e) { /* \uc548\uc804 \uc810\uac80\uc774 \uc77c\uc815 \uc54c\ub9bc\uc744 \ub9c9\uc9c0 \uc54a\ub294\ub2e4 */ }
@@ -1889,7 +1892,7 @@ async function handle(req, env, url) {
       + '</div></body></html>';
     return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
-  const body = m === 'POST' ? await req.json().catch(() => ({})) : {};
+  const body = m === 'POST' ? await req.json().then((b) => (b && typeof b === 'object' && !Array.isArray(b) ? b : {}), () => ({})) : {};          // s543: null \u00b7 \ubc30\uc5f4 \u00b7 \uae00 \ubcf8\ubb38\ub3c4 \ube48 \ubb36\uc74c\uc73c\ub85c(\uc804\uc5d0\ub294 null \uc774\uba74 500)
 
   if (p === '/reg' && m === 'POST') {          // \uae30\uae30 \ub4f1\ub85d(\ucc98\uc74c \ud55c \ubc88). \uac19\uc740 \uc544\uc774\ub514\ub294 \uac19\uc740 \ube44\ubc00\ub9cc \ub2e4\uc2dc \uc4f8 \uc218 \uc788\ub2e4
     const id = body.id, sec = body.sec, role = body.role;
@@ -2053,6 +2056,7 @@ async function handle(req, env, url) {
     }
     if (p === '/c/unlink' && m === 'POST') {      // \uac00\uc871\uad6c\uc131\uc6d0\uc774 \uc5f0\uacb0\uc744 \ub04a\ub294\ub2e4 \u2014 p(\uac00\uc871 \ud45c\uc2dc \ud0a4)\uac00 \uc624\uba74 \uadf8 \uac00\uc871 \ud55c \uba85\ub9cc, \uc5c6\uc73c\uba74 \ubaa8\ub450. \ub0a8\uc740 \uc5f0\uacb0\uc774 \uc5c6\uc73c\uba74 \uac00\uc871 \uae30\ub85d\uc744 \ubaa8\ub450 \uc9c0\uc6b4\ub2e4(s542)
       const ps = (await DB.prepare("SELECT d.id id,d.ft ft FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=?").bind(cid).all()).results || [];
+      if (body.p !== undefined && (typeof body.p !== 'string' || !body.p)) return bad('\uc798\ubabb\ub41c \uc694\uccad\uc774\uc5d0\uc694');          // s543: \ud55c \uba85\ub9cc \ub04a\uc73c\ub824\ub358 \uc694\uccad\uc774 \ud615\uc2dd\uc774 \ud2c0\ub824 \ubaa8\ub450 \ub04a\uae30\ub85c \ubc14\ub00c\uc9c0 \uc54a\uac8c
       const one = typeof body.p === 'string' && body.p ? body.p : '';
       const gone = one ? [] : ps;
       if (one) { for (const r of ps) if ((await famKey(r.id)) === one) gone.push(r); if (!gone.length) return J({ ok: true, linked: ps.length }); }
@@ -2501,8 +2505,8 @@ async function handle(req, env, url) {
       if (!x) return bad('\ub0b4\uc6a9\uc774 \uc5c6\uc5b4\uc694');
       await prune(DB, cid, now);
       const pn_ = await pnOf(DB, pid); await DB.prepare('INSERT INTO chat(cid,f,x,t,pn) VALUES(?,?,?,?,?)').bind(cid, 'p', x, now, pn_).run();
-      await bump(DB, cid);
-      later(notifyChild(env, DB, cid, { k: 'chat', title: pn_ || '\uac00\uc871', body: cut(x, 80), tag: 'chat' }));
+      await bump(DB, cid); await markRd(DB, cid, 'p', pid);          // s543: \uc571 \uc548 \ubcf4\ub0b4\uae30(kc.send \ub4f1)\ucc98\ub7fc \ubcf4\ub0b8 \ubd80\ubaa8\ub294 \uc77d\uc740 \uac83\uc73c\ub85c \u2014 \uc544\ub2c8\uba74 \uac00\uc871\uad6c\uc131\uc6d0 \ud654\uba74\uc5d0 '1' \uc774 \ub0a8\ub294\ub2e4
+      later(notifyChild(env, DB, cid, { k: 'chat', title: pn_ || '\ubd80\ubaa8\ub2d8', body: cut(x, 80), tag: 'chat' }));
       return J({ ok: true });
     }
     if (p === '/p/quests' && m === 'GET') {       // s: \uac00\uc871\uad6c\uc131\uc6d0 \ubbf8\uc158(k=c) 0 \ub300\uae30 \u00b7 1 \uac00\uc871\uad6c\uc131\uc6d0\uc774 \ud574\ub0c8\ub2e4\uace0 \uc54c\ub9bc(\ud655\uc778 \ud544\uc694) \u00b7 2 \ud655\uc778\ud568 / \ubd80\ubaa8\ub2d8 \ubbf8\uc158(k=p) 0 \ub300\uae30 \u00b7 1 \ubd80\ubaa8\uac00 \ud574\ub0c8\ub2e4\uace0 \ud45c\uc2dc

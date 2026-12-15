@@ -401,6 +401,13 @@ final class Engine {
         return 2 * r * Math.asin(Math.min(1.0, Math.sqrt(h)));
     }
 
+    /** 위치가 아직 없을 때 그 까닭(빈 글이면 켜져 있고 찾는 중). */
+    String noFixWhy() {
+        if (!locOn()) return "설정 › 관리에서 '내 위치를 가족에게 알리기'를 켜 주세요";
+        if (Core.noLocPerm()) return "휴대폰 설정에서 길동무 패밀리의 위치 권한을 허용해 주세요";
+        return "";
+    }
+
     synchronized boolean locOn() {
         return loc && consented();
     }
@@ -571,6 +578,7 @@ final class Engine {
                             linked = j.optInt("linked", -1);
                             dup = j.optInt("dup", 0) == 1;
                             np = j.optInt("np", -1);
+                            Calls.npWhy = j.optString("npw", "");          // s543
                         }
                     }
                 } catch (Exception e) {
@@ -1706,7 +1714,11 @@ final class Engine {
         } catch (Exception e) {
             // 아래 기본 글
         }
-        if (Double.isNaN(lat)) return new String[] {"📍 위치를 켜면 날씨를 알려줘요", "설정에서 위치 공유를 켜 주세요", "", ""};
+        if (Double.isNaN(lat)) {          // s543: 위치 공유가 이미 켜져 있는데 '켜 주세요' 라고 하지 않는다 — 꺼짐 · 권한 없음 · 찾는 중을 가른다
+            String why = noFixWhy();
+            if (why.isEmpty()) return new String[] {"📍 내 위치를 찾고 있어요", "위치가 잡히면 바로 날씨를 알려줘요", "", ""};
+            return new String[] {"📍 위치를 켜면 날씨를 알려줘요", why, "", ""};
+        }
         return new String[] {"⛅ 날씨를 불러오는 중이에요", "", "", ""};
     }
 
@@ -1802,6 +1814,15 @@ final class Engine {
         put(bt, "items", it);
         a.put(bt);
         return wrap("scroll", a);
+    }
+
+    private static String pinWait(long ms) {
+        long m = (ms + 59999L) / 60000L;
+        return m + "분 뒤에 다시 넣어 주세요";
+    }
+
+    private static long parseLong(String v) {
+        try { return Long.parseLong(v); } catch (Exception e) { return 0L; }
     }
 
     private static String pwHash(String pin) {
@@ -1960,11 +1981,23 @@ final class Engine {
                 }
                 mgTmp = "";
             } else if (mg == 3) {
-                if (pwHash(pin).equals(store.get("mgpw", ""))) {
+                long nowMs = System.currentTimeMillis(), until = parseLong(store.get("mgl", "0"));
+                int fails = (int) parseLong(store.get("mgf", "0"));
+                if (until > nowMs) {
+                    mgErr = pinWait(until - nowMs);
+                } else if (pwHash(pin).equals(store.get("mgpw", ""))) {
                     mg = 4;
                     mgErr = "";
+                    store.put("mgf", "0");
+                    store.put("mgl", "0");
                 } else {
-                    mgErr = "비밀번호가 달라요";
+                    fails++;          // s543: 5번 틀릴 때마다 잠깐 잠근다(1분 → 2분 → … 최대 30분) — 숫자 4자리를 차례로 넣어 보지 못하게
+                    store.put("mgf", String.valueOf(fails));
+                    if (fails % 5 == 0) {
+                        long ms = Math.min(30L * 60000L, 60000L << Math.min(5, fails / 5 - 1));
+                        store.put("mgl", String.valueOf(nowMs + ms));
+                        mgErr = "비밀번호가 " + fails + "번 틀렸어요. " + pinWait(ms);
+                    } else mgErr = "비밀번호가 달라요 (" + (5 - fails % 5) + "번 더 틀리면 잠시 잠겨요)";
                 }
             }
         } else if (v.equals("consent.reset") && mg == 4) {
@@ -1972,6 +2005,8 @@ final class Engine {
             mgTmp = "";
             mgErr = "";
             store.put("mgpw", "");
+            store.put("mgf", "0");
+            store.put("mgl", "0");
             kidUnlink();
             store.put("consent2", "0");
             store.put("cons2sent", "0");

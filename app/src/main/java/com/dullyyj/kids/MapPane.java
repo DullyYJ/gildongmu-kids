@@ -478,7 +478,8 @@ head.setScreen(sc, true);
         } else if ("mp.loc".equals(v)) {
             Engine en = Core.engine;
             if (!en.hasFix()) {
-                toast("내 위치를 아직 몰라요. 설정에서 위치 공유를 켜 주세요");
+                String why = en.noFixWhy();          // s543: 켜져 있으면 '찾는 중'
+                toast(why.isEmpty() ? "내 위치를 찾고 있어요. 잠시 뒤 다시 눌러 주세요" : "내 위치를 아직 몰라요. " + why);
                 return;
             }
             loadHead(null, en.where(), new Done() {

@@ -241,7 +241,7 @@ public final class Calls {
                     @Override
                     public void run() {
                         if (a.isFinishing() || a.isDestroyed()) return;
-                        String m = !ok ? "보내지 못했어요. 연결을 확인해 주세요" : linked == 0 ? "연결된 가족이 없어요" : np == 0 ? NO_PUSH : dup ? "방금 알렸어요" : "가족에게 안전하게 도착했다고 알렸어요";
+                        String m = !ok ? "보내지 못했어요. 연결을 확인해 주세요" : linked == 0 ? "연결된 가족이 없어요" : np == 0 ? noPush() : dup ? "방금 알렸어요" : "가족에게 안전하게 도착했다고 알렸어요";
                         Toast.makeText(a, m, Toast.LENGTH_LONG).show();
                     }
                 });
@@ -251,6 +251,12 @@ public final class Calls {
 
     /** 부모님이 아직 확인(법정대리인 확인 · 알림 설정)을 마치지 않아 알림을 받을 수 없을 때 아이에게 보여 주는 글. */
     static final String NO_PUSH = "가족이 아직 확인을 마치지 않아서 알림이 가지 않아요";
+    /** s543: 서버가 알려 준 까닭 — ft 면 부모 폰의 길동무 알림이 꺼져 있다(확인은 마쳤다). */
+    static volatile String npWhy = "";
+
+    static String noPush() {
+        return "ft".equals(npWhy) ? "가족 폰에서 길동무 알림이 꺼져 있어서 알림이 가지 않아요" : NO_PUSH;
+    }
 
     // ───────── 데리러 와 주세요 ─────────
 
@@ -283,7 +289,7 @@ public final class Calls {
                         if (a.isFinishing() || a.isDestroyed()) return;
                         if (!ok) failed(a, "pick", "보내지 못했어요. 연결을 확인해 주세요");
                         else if (linked == 0) Toast.makeText(a, "연결된 가족이 없어요", Toast.LENGTH_SHORT).show();
-                        else if (np == 0) Pop.show(a, "데리러 와 주세요", NO_PUSH + ". 가족에게 직접 말씀드려 주세요", true, new Pop.Btn("닫기", Pop.MAIN, null));
+                        else if (np == 0) Pop.show(a, "데리러 와 주세요", noPush() + ". 가족에게 직접 말씀드려 주세요", true, new Pop.Btn("닫기", Pop.MAIN, null));
                         else status(a, "pick", "가족에게 알렸어요");
                     }
                 });

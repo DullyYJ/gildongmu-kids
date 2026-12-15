@@ -521,6 +521,7 @@ async function callRequest(env, DB, cid, body, now) {
   const linked = await linkedCount(DB, cid);
   if (linked === 0) return { ok: true, linked: 0 };
   const np = await pushable(DB, cid, k === 'sos');                     // 알림을 받을 수 있는 부모 수(0 이면 가족구성원 앱이 안내한다)
+  const npw = np ? '' : (await pushable(DB, cid, true)) ? 'gd' : 'ft';          // s543: 못 받는 까닭 — gd 부모 확인 전 · ft 부모 폰 알림 꺼짐(앱이 맞는 글을 보인다)
   let la = Number(body.la), lo = Number(body.lo);
   let has = body.la != null && body.lo != null && Number.isFinite(la) && Number.isFinite(lo) && Math.abs(la) <= 85 && Math.abs(lo) <= 180 && (la || lo);
   if (!has) { const l = await DB.prepare('SELECT la,lo,t FROM loc WHERE cid=?').bind(cid).first(); if (l && now - l.t < 30 * 60000) { la = l.la; lo = l.lo; has = true; } }
@@ -534,7 +535,7 @@ async function callRequest(env, DB, cid, body, now) {
     return { ok: true, linked };
   }
   const last = await DB.prepare('SELECT id,t,st FROM calls WHERE cid=? AND k=? ORDER BY t DESC LIMIT 1').bind(cid, k).first();
-  if (last && last.st !== 2 && now - last.t < CALL_GAP[k]) return { ok: true, id: last.id, dup: 1, linked, np };
+  if (last && last.st !== 2 && now - last.t < CALL_GAP[k]) return { ok: true, id: last.id, dup: 1, linked, np, npw };
   const place = has ? await nearPlaceName(DB, cid, la, lo) : '';
   const keep = has && k !== 'arr';                                      // 도착 알림은 좌표를 남기지 않는다(장소 이름만)
   const opened = k === 'arr' ? null : await DB.prepare('SELECT id FROM calls WHERE cid=? AND k=? AND st IN (0,1) AND t>? ORDER BY t DESC LIMIT 1').bind(cid, k, now - CALL_OPEN_MS).first();
@@ -554,7 +555,7 @@ async function callRequest(env, DB, cid, body, now) {
     ? { k: 'sos', title: '🚨 긴급 호출', body: who(nm) + ' 긴급 호출을 했어요. 지금 길동무를 열어 확인해 주세요', tag: 'sos' }
     : k === 'pick' ? { k: 'pick', title: '길동무', body: who(nm) + ' 데리러 와 달라고 해요' + near, tag: 'pick' }
       : { k: 'arr', title: '길동무', body: who(nm) + ' 안전하게 도착했다고 알렸어요' + near + ' · ' + clock(now), tag: 'arr' })), k === 'sos'));
-  return { ok: true, id, linked, np };
+  return { ok: true, id, linked, np, npw };
 }
 /** 같은 일을 두 번 보내지 않는다(비트가 처음 켜질 때만 true) */
 async function once(DB, id, bit) {
@@ -640,11 +641,13 @@ function wipeStmts(DB, cid) {
 }
 async function wipeChild(DB, cid) { await DB.batch(wipeStmts(DB, cid)); }
 /** s542: 30일 넘게 서버에 오지 않은 기기(지운 앱 · 다시 깐 앱의 옛 기기)의 연결을 정리한다. 남은 연결이 없으면 그 가족구성원의 기록도 지운다. */
-async function pruneStale(DB, now) {
+async function pruneStale(DB, now, env) {
   const old = now - GONE_MS;
-  const rows = (await DB.prepare('SELECT l.cid cid, l.pid pid FROM links l JOIN devices p ON p.id=l.pid JOIN devices c ON c.id=l.cid WHERE p.ls<? OR c.ls<? LIMIT 200').bind(old, old).all()).results || [];
+  const rows = (await DB.prepare('SELECT l.cid cid, l.pid pid, p.ft ft, p.ls pls FROM links l JOIN devices p ON p.id=l.pid JOIN devices c ON c.id=l.cid WHERE p.ls<? OR c.ls<? LIMIT 200').bind(old, old).all()).results || [];
   if (!rows.length) return 0;
   await DB.batch(rows.map((r) => DB.prepare('DELETE FROM links WHERE cid=? AND pid=?').bind(r.cid, r.pid)));
+  const told = rows.filter((r) => r.ft && r.pls >= old);          // s543: 가족구성원 폰이 30일 넘게 안 와서 정리된 연결 — 쓰고 있는 부모는 왜 사라졌는지 알림으로 안다
+  if (env && told.length) { try { await pushRows(env, DB, told.map((r) => ({ id: r.pid, ft: r.ft, data: { k: 'unlink', cid: r.cid, title: '길동무 패밀리', body: '가족구성원 폰이 30일 넘게 쓰이지 않아 연결을 정리했어요', tag: 'unlink' } }))); } catch (e) { /* 알림이 정리를 막지 않는다 */ } }
   const cids = [...new Set(rows.map((r) => r.cid))];
   for (const cid of cids) {
     if ((await linkedCount(DB, cid)) === 0) await wipeChild(DB, cid);
@@ -652,20 +655,20 @@ async function pruneStale(DB, now) {
   }
   return rows.length;
 }
-async function pruneOld(DB, now) {
+async function pruneOld(DB, now, env) {
   if (now - prunedOldAt < 10 * 60000) return;
   prunedOldAt = now;
-  await DB.batch([DB.prepare('DELETE FROM calls WHERE t<?').bind(now - CALL_KEEP), DB.prepare('DELETE FROM subs WHERE exp<?').bind(now - 400 * DAY), DB.prepare('DELETE FROM routes WHERE t1<?').bind(now - RT_MAX_AGE), DB.prepare('DELETE FROM stops WHERE t<?').bind(now - STRANGE_KEEP), DB.prepare('DELETE FROM zt WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM drafts WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM lbs WHERE t<?').bind(now - LBS_KEEP), DB.prepare('DELETE FROM cons WHERE t<?').bind(now - 2 * LBS_KEEP),
+  await DB.batch([DB.prepare('DELETE FROM calls WHERE t<?').bind(now - CALL_KEEP), DB.prepare('DELETE FROM subs WHERE exp<?').bind(now - 400 * DAY), DB.prepare('DELETE FROM routes WHERE t1<?').bind(now - RT_MAX_AGE), DB.prepare('DELETE FROM stops WHERE t<?').bind(now - STRANGE_KEEP), DB.prepare('DELETE FROM zt WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM drafts WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM lbs WHERE t<?').bind(now - LBS_KEEP), DB.prepare('DELETE FROM cons WHERE t<? AND cid NOT IN (SELECT cid FROM links)').bind(now - 2 * LBS_KEEP),          /* s543: 동의는 앱이 한 번만 보내므로, 아직 연결된 가족구성원의 동의 기록은 오래돼도 지우지 않는다 */
     // s542: 보관 기간(대화 7일 · 위치 기록 · 활동 3일)은 앱을 안 쓰는 가족구성원에게도 지킨다 — 전에는 그 가족구성원이 앱을 쓸 때만 지워져 오래된 기록이 남았다
     DB.prepare('DELETE FROM chat WHERE t<?').bind(now - CHAT_KEEP), DB.prepare('DELETE FROM locs WHERE t<?').bind(now - TRAIL_KEEP), DB.prepare('DELETE FROM evs WHERE t<?').bind(now - EV_KEEP),
     DB.prepare('DELETE FROM loc WHERE cid NOT IN (SELECT cid FROM links)'), DB.prepare('DELETE FROM codes WHERE exp<?').bind(now)]);
-  try { await pruneStale(DB, now); } catch (e) { /* 다음 차례에 다시 */ }          // 쓰다 만 장소 등록 · 고치기 임시본(주소 검색어 포함)은 하루 뒤 지운다
+  try { await pruneStale(DB, now, env); } catch (e) { /* 다음 차례에 다시 */ }          // 쓰다 만 장소 등록 · 고치기 임시본(주소 검색어 포함)은 하루 뒤 지운다
 }
 async function cron(env) {
   const DB = wrapDB(env), now = Date.now();
   await init(DB);
   await tripsCron(env, DB, now);
-  try { await pruneOld(DB, now); } catch (e) { /* 정리가 알림을 막지 않는다 */ }
+  try { await pruneOld(DB, now, env); } catch (e) { /* 정리가 알림을 막지 않는다 */ }
   try { await encMigrate(env); } catch (e) { /* 옛 좌표 암호화 옮기기는 알림을 막지 않는다 */ }
   try { await mxSnap(DB, now); } catch (e) { /* 지표 점검이 알림을 막지 않는다 */ }
   try { await safetyCron(env, DB, now, (u) => fetch(u)); } catch (e) { /* 안전 점검이 일정 알림을 막지 않는다 */ }
@@ -1889,7 +1892,7 @@ async function handle(req, env, url) {
       + '</div></body></html>';
     return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
-  const body = m === 'POST' ? await req.json().catch(() => ({})) : {};
+  const body = m === 'POST' ? await req.json().then((b) => (b && typeof b === 'object' && !Array.isArray(b) ? b : {}), () => ({})) : {};          // s543: null · 배열 · 글 본문도 빈 묶음으로(전에는 null 이면 500)
 
   if (p === '/reg' && m === 'POST') {          // 기기 등록(처음 한 번). 같은 아이디는 같은 비밀만 다시 쓸 수 있다
     const id = body.id, sec = body.sec, role = body.role;
@@ -2053,6 +2056,7 @@ async function handle(req, env, url) {
     }
     if (p === '/c/unlink' && m === 'POST') {      // 가족구성원이 연결을 끊는다 — p(가족 표시 키)가 오면 그 가족 한 명만, 없으면 모두. 남은 연결이 없으면 가족 기록을 모두 지운다(s542)
       const ps = (await DB.prepare("SELECT d.id id,d.ft ft FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=?").bind(cid).all()).results || [];
+      if (body.p !== undefined && (typeof body.p !== 'string' || !body.p)) return bad('잘못된 요청이에요');          // s543: 한 명만 끊으려던 요청이 형식이 틀려 모두 끊기로 바뀌지 않게
       const one = typeof body.p === 'string' && body.p ? body.p : '';
       const gone = one ? [] : ps;
       if (one) { for (const r of ps) if ((await famKey(r.id)) === one) gone.push(r); if (!gone.length) return J({ ok: true, linked: ps.length }); }
@@ -2501,8 +2505,8 @@ async function handle(req, env, url) {
       if (!x) return bad('내용이 없어요');
       await prune(DB, cid, now);
       const pn_ = await pnOf(DB, pid); await DB.prepare('INSERT INTO chat(cid,f,x,t,pn) VALUES(?,?,?,?,?)').bind(cid, 'p', x, now, pn_).run();
-      await bump(DB, cid);
-      later(notifyChild(env, DB, cid, { k: 'chat', title: pn_ || '가족', body: cut(x, 80), tag: 'chat' }));
+      await bump(DB, cid); await markRd(DB, cid, 'p', pid);          // s543: 앱 안 보내기(kc.send 등)처럼 보낸 부모는 읽은 것으로 — 아니면 가족구성원 화면에 '1' 이 남는다
+      later(notifyChild(env, DB, cid, { k: 'chat', title: pn_ || '부모님', body: cut(x, 80), tag: 'chat' }));
       return J({ ok: true });
     }
     if (p === '/p/quests' && m === 'GET') {       // s: 가족구성원 미션(k=c) 0 대기 · 1 가족구성원이 해냈다고 알림(확인 필요) · 2 확인함 / 부모님 미션(k=p) 0 대기 · 1 부모가 해냈다고 표시
