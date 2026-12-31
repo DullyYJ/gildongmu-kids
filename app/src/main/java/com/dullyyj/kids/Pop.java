@@ -66,6 +66,17 @@ final class Pop {
     private Pop() {
     }
 
+    /** 단추들이 한 줄(room px)에 다 들어가나. */
+    private static boolean fits(Activity a, int room, Btn... btns) {
+        android.graphics.Paint p = new android.graphics.Paint();
+        TextView t = Ui.text(a, "", 13f, 0, true);
+        p.setTypeface(t.getTypeface());
+        p.setTextSize(t.getTextSize());
+        float w = 0f;
+        for (Btn b : btns) w += p.measureText(b.label) + Ui.dpi(a, 16) * 2 + Ui.dpi(a, 8);
+        return w <= room;
+    }
+
     static Win show(final Activity a, String title, String message, boolean cancelable, Btn... btns) {
         final Dialog d = new Dialog(a, android.R.style.Theme_Material_Light_Dialog_NoActionBar);
         LinearLayout box = new LinearLayout(a);
@@ -81,7 +92,9 @@ final class Pop {
         ml.topMargin = Ui.dpi(a, 8);
         box.addView(m, ml);
         LinearLayout row = new LinearLayout(a);
-        row.setOrientation(LinearLayout.HORIZONTAL);
+        final int width = Math.min(a.getResources().getDisplayMetrics().widthPixels - Ui.dpi(a, 40), Ui.dpi(a, 360));
+        final boolean tall = !fits(a, width - pad * 2, btns);                       // s588: 단추가 한 줄에 안 들어가면 아래로 쌓는다(작은 화면 · 단추 넷)
+        row.setOrientation(tall ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         for (final Btn b : btns) {
             TextView p = Ui.text(a, b.label, 13f, b.style == MAIN ? Pal.c(Pal.ONGOLD) : b.style == ALERT ? Pal.c(Pal.ORANGE) : Pal.c(Pal.TEXT), true);
@@ -100,8 +113,9 @@ final class Pop {
                     if (b.run != null) b.run.run();
                 }
             });
-            LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            pl.leftMargin = Ui.dpi(a, 8);
+            LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(tall ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (tall) pl.topMargin = row.getChildCount() > 0 ? Ui.dpi(a, 8) : 0;
+            else pl.leftMargin = Ui.dpi(a, 8);
             row.addView(p, pl);
         }
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -113,7 +127,6 @@ final class Pop {
         Window w = d.getWindow();
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));          // 둥근 카드 뒤 네모난 바탕이 비치지 않게
-            int width = Math.min(a.getResources().getDisplayMetrics().widthPixels - Ui.dpi(a, 40), Ui.dpi(a, 360));
             w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
             w.setGravity(Gravity.CENTER);                                          // 화면 가운데(아래쪽이 아니라)
             android.view.WindowManager.LayoutParams wp = w.getAttributes();

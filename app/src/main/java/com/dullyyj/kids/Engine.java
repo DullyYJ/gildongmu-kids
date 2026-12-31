@@ -127,6 +127,7 @@ final class Engine {
     private volatile int svRev = 0;
     private volatile boolean fg = false, waitRun = false;
     private String pairErr = "";
+    private boolean pairBusy = false;             // s588: 비밀키를 받는 중
     private long pairExp = 0L;
     private final String cid, csec;
     private String sceneJson = "";
@@ -142,6 +143,15 @@ final class Engine {
     private int mg = 0;                 // 관리 창: 0 닫힘 · 1 비밀번호 정하기 · 2 한 번 더 · 3 비밀번호 넣기 · 4 열림
     private String mgTmp = "";
     private String mgErr = "";
+    private boolean linkOpen = false;   // s588: '가족과 연결하기' 창(처음 연결은 비밀번호 없이)
+    private int fbSt = 0;               // s588: 의견 보내기 창 0 닫힘 · 1 쓰는 중 · 2 보내는 중 · 3 보냈다
+    private String fbTxt = "", fbErr = "";
+    private String perm = "";           // s588: 폰의 위치 상태(빈 글 = 괜찮음 · no 권한 꺼짐 · crs 대략만 · bg 앱을 쓸 때만 · gps 폰 위치 꺼짐) — 앱이 읽어 알려 준다
+    private boolean permBusy = false;
+    private long permTry = 0L;
+    private JSONArray chatOut = new JSONArray();      // s588: 아직 서버가 받지 않은 내 글 {i 번호, x 글, t 처음 보낸 때, s 0 보내는 중 · 1 못 보냄}
+    private int outSeq = 0;
+    static volatile String appVer = "";
     private String dressSel = "";
     private String dressTab = "hat";
     private JSONArray quests = new JSONArray();
@@ -173,6 +183,7 @@ final class Engine {
         }
         csec = b;
         load();
+        chatOutLoad();
         track.restore(s.get("trk", ""));             // s587: 못 보낸 지나간 길을 이어서 보낸다
         Dress.I.restore(s.get("wear", ""));           // 꾸미기: 입은 것은 앱을 껐다 켜도 이어진다(바뀔 때마다 바로 저장)
         Dress.I.setOnChange(new Runnable() {
@@ -478,6 +489,76 @@ final class Engine {
         });
     }
 
+    // ───────── 위치 권한 상태(s588) ─────────
+    /** 앱이 읽은 폰의 위치 상태를 받아 둔다 — 홈에 까닭을 보여 주고, 가족에게도 까닭이 보이게 서버에 알린다. */
+    synchronized void setPerm(String p) {
+        String n = p == null ? "" : p;
+        if (!n.equals(perm)) {
+            perm = n;
+            dirty = true;
+        }
+        permTell();
+    }
+
+    synchronized String perm() {
+        return perm;
+    }
+
+    /** 홈에 알릴 때인가: '앱을 쓸 때만' 은 사흘 동안 미룰 수 있고, 위치가 아예 안 가는 나머지는 고칠 때까지 보인다. */
+    private boolean permWarn(long now) {
+        if (perm.isEmpty()) return false;
+        return !"bg".equals(perm) || now - parseLong(store.get("permlater", "0")) > PERM_LATER_MS;
+    }
+
+    private static final long PERM_LATER_MS = 3L * 86400000L;
+
+    static String permTitle(String p) {
+        return "gps".equals(p) ? "휴대폰의 위치 기능이 꺼져 있어요" : "crs".equals(p) ? "'정확한 위치'가 꺼져 있어요" : "bg".equals(p) ? "위치를 '항상 허용'으로 바꿔 주세요" : "위치 권한이 꺼져 있어요";
+    }
+
+    static String permHelp(String p) {
+        return "gps".equals(p) ? "가족에게 내 위치가 가지 않아요. 아래를 눌러 위치를 켜 주세요."
+                : "crs".equals(p) ? "가족에게 내 위치가 가지 않아요. 아래를 눌러 권한 › 위치에서 '정확한 위치 사용'을 켜 주세요."
+                : "bg".equals(p) ? "지금은 '앱 사용 중에만'이라 폰을 껐다 켜면 가족에게 위치가 끊길 수 있어요. 권한 › 위치에서 '항상 허용'을 골라 주세요."
+                : "가족에게 내 위치가 가지 않아요. 아래를 눌러 권한 › 위치에서 '항상 허용'을 골라 주세요.";
+    }
+
+    /** 가족이 '왜 안 오는지' 알 수 있게 상태가 바뀔 때만 서버에 알린다. 못 알렸으면 다음에 다시. */
+    private void permTell() {
+        if (!consented() || !loc || linked <= 0 || permBusy) return;
+        final String p = perm;
+        if (p.equals(store.get("permsent", "?"))) return;
+        permBusy = true;
+        permTry = System.currentTimeMillis();
+        Wire.EX.execute(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                try {
+                    if (ensureReg()) {
+                        JSONObject o = new JSONObject();
+                        o.put("s", p);
+                        ok = okRes(Kid.call("POST", "/c/perm", o.toString(), cid, csec));
+                    }
+                } catch (Exception e) {
+                    ok = false;
+                }
+                synchronized (Engine.this) {
+                    permBusy = false;
+                    if (ok && linked > 0) store.put("permsent", p);
+                }
+            }
+        });
+    }
+
+    private static boolean okRes(String r) {
+        try {
+            return r != null && new JSONObject(r).optBoolean("ok", false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     synchronized void setLoc(boolean on) {
         loc = on;
         if (!on) trackClear();
@@ -559,7 +640,7 @@ final class Engine {
             return;
         }
         final double[] fx = fixNow(10 * 60000L);
-        Wire.EX.execute(new Runnable() {
+        Runnable job = new Runnable() {
             @Override
             public void run() {
                 boolean ok = false;
@@ -590,7 +671,9 @@ final class Engine {
                 }
                 if (cb != null) cb.done(ok, linked, dup, np);
             }
-        });
+        };
+        if ("sos".equals(kind)) new Thread(job, "kids-sos").start();          // s588: 긴급 호출은 줄을 서지 않는다 — 인터넷이 나쁠 때 다른 요청들이 일꾼 셋을 모두 붙잡고 있어도 바로 나간다
+        else Wire.EX.execute(job);
     }
 
     synchronized String childId() {
@@ -619,6 +702,7 @@ final class Engine {
         }
         remPoll(now);
         wearPoll(now);
+        if (now - permTry > 30000L) permTell();                       // s588: 끊긴 때 못 알린 위치 상태를 다시
         Push.ping(consented());
         if (fg && !waitRun && consented()) setFg(true);
         if (pairExp != 0L && now > pairExp) {
@@ -842,9 +926,10 @@ final class Engine {
                 .append(store.get("cp2", "0")).append(store.get("cc2", "0")).append(loc ? 1 : 0)
                 .append('|').append(sel).append('|').append(pairCode).append('|').append(chat.length()).append(pairErr).append(linked);
         sb.append('|').append(promptId).append(promptShut ? 1 : 0).append(tripText).append(tripNear ? 1 : 0).append(noticeTxt.isEmpty() || System.currentTimeMillis() > noticeUntil ? 0 : 1).append(cheers.length());
-        if ("chat".equals(tab)) sb.append('|').append(remGet("chat").hashCode());
+        if ("chat".equals(tab)) sb.append('|').append(remGet("chat").hashCode()).append(',').append(chatOut.toString().hashCode());
         if ("settings".equals(tab)) sb.append('|').append(lastFixT / 60000L);
         if ("quest".equals(tab)) sb.append('|').append(questTab).append(remGet("quest:" + questTab).hashCode());
+        if ("home".equals(tab) || "settings".equals(tab)) sb.append('|').append(loc && permWarn(lastNow) ? perm : "");
         if ("home".equals(tab)) sb.append('|').append(sceneGotT / 1000L).append(Double.isNaN(lat) ? 'n' : 'y').append(viewDp).append(Poke.shown()).append(String.valueOf(sceneRoom(lastNow)));
         for (int i = 0; i < fs.size(); i++) {
             F f = fs.get(i);
@@ -1205,10 +1290,15 @@ final class Engine {
                     pairCode = "";
                     pairExp = 0L;
                 }
+                if (linked > 0 && nl == 0) chatOutClear();
                 linked = nl;
                 if (nl == 0) trackClear();
                 Poke.setCallOk(nl > 0);
                 store.put("lnk", String.valueOf(nl));
+                if (first) {
+                    store.put("permsent", "?");
+                    permTell();
+                }
                 if (first) kidLocNow();                              // 부모와 막 연결됐다 — 다음 위치 소식을 기다리지 않고 마지막으로 알던 자리를 바로 보낸다
             }
             JSONObject sc = o.optJSONObject("screen");
@@ -1234,7 +1324,7 @@ final class Engine {
             @Override
             public void run() {
                 String r = ensureReg() ? Kid.call("POST", "/c/act", o.toString(), cid, csec) : null;
-                if (r == null) {                               // s540: 끊긴 때 보낸 대화 · 미션 단추가 아무 말 없이 사라졌다
+                if (!okRes(r)) {                               // s540: 끊긴 때 보낸 대화 · 미션 단추가 아무 말 없이 사라졌다 · s588: 서버가 오류로 답한 때도
                     Runnable f = sendFail;
                     if (f != null) f.run();
                     return;
@@ -1244,8 +1334,8 @@ final class Engine {
         });
     }
 
-    /** 보낸 글은 서버 답을 기다리지 않고 바로 보이게 먼저 끼워 둔다(곧 서버 화면으로 바뀐다). */
-    private void chatPatch(String s, long now) {
+    /** 보낸 글은 서버 답을 기다리지 않고 바로 보이게 먼저 끼워 둔다(곧 서버 화면으로 바뀐다). tmp = 아직 답을 못 받은 글의 번호. */
+    private void chatPatch(String s, long now, String id) {
         String r = remGet("chat");
         if (r.isEmpty()) return;
         try {
@@ -1256,7 +1346,7 @@ final class Engine {
             JSONArray n = new JSONArray();
             for (int i = 0; i < k.length() - 1; i++) n.put(k.get(i));
             String unall = bx.optString("unall", "");                      // 엔진이 알려 준 '안 읽은 사람 수의 처음 값'(연결된 부모 수) — 서버 화면이 오기 전까지 그대로 붙여 그린다
-            n.put(b("msg", "text", s, "me", "1", "un", "0".equals(unall) ? "" : unall, "time", new SimpleDateFormat("HH:mm", Locale.KOREA).format(new Date(now))));
+            n.put(b("msg", "text", s, "me", "1", "un", "0".equals(unall) ? "" : unall, "time", new SimpleDateFormat("HH:mm", Locale.KOREA).format(new Date(now)), "tmp", id));
             n.put(k.get(k.length() - 1));
             bx.put("kids", n);
             remPut("chat", o.toString());
@@ -1265,7 +1355,286 @@ final class Engine {
         }
     }
 
+    /** 먼저 끼워 둔 글을 걷어 낸다(id 가 비면 모두) — 못 보낸 글은 '못 보냄' 으로 따로 그린다. */
+    private void chatUnpatch(String id) {
+        String r = remGet("chat");
+        if (r.indexOf("\"tmp\"") < 0) return;
+        try {
+            JSONObject o = new JSONObject(r);
+            JSONObject bx = o.getJSONArray("blocks").getJSONObject(2);
+            JSONArray k = bx.getJSONArray("kids"), n = new JSONArray();
+            for (int i = 0; i < k.length(); i++) {
+                String t = k.getJSONObject(i).optString("tmp", "");
+                if (t.isEmpty() || !(id.isEmpty() || id.equals(t))) n.put(k.get(i));
+            }
+            bx.put("kids", n);
+            remPut("chat", o.toString());
+        } catch (Exception e) {
+            // 무시
+        }
+    }
+
+    // ───────── 못 보낸 대화(s588): 글이 사라지지 않고 '못 보냄 · 다시 보내기' 로 남는다 ─────────
+    private static final int OUT_MAX = 30;
+
+    private void chatOutLoad() {
+        try {
+            JSONArray a = new JSONArray(store.get("chatout", "[]")), n = new JSONArray();
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject m = a.optJSONObject(i);
+                if (m == null || now - m.optLong("t", 0L) > CHAT_KEEP_MS) continue;
+                put(m, "s", 1);                                       // 보내는 도중에 앱이 꺼졌다 — 갔는지 모르니 다시 보내기로 남긴다(이미 갔으면 서버가 두 번 넣지 않는다)
+                n.put(m);
+            }
+            chatOut = n;
+        } catch (Exception e) {
+            chatOut = new JSONArray();
+        }
+        chatUnpatch("");
+    }
+
+    private void chatOutSave() {
+        store.put("chatout", chatOut.length() == 0 ? "" : chatOut.toString());
+        dirty = true;
+    }
+
+    /** 마지막 가족과 끊겼다 — 못 보낸 글이 다음 가족에게 넘어가지 않게 지운다. */
+    private void chatOutClear() {
+        chatOut = new JSONArray();
+        chatOutSave();
+    }
+
+    private int chatOutAt(String id) {
+        for (int i = 0; i < chatOut.length(); i++) {
+            JSONObject m = chatOut.optJSONObject(i);
+            if (m != null && id.equals(m.optString("i"))) return i;
+        }
+        return -1;
+    }
+
+    private void chatOutDrop(String id) {
+        JSONArray n = new JSONArray();
+        for (int i = 0; i < chatOut.length(); i++) {
+            JSONObject m = chatOut.optJSONObject(i);
+            if (m != null && !id.equals(m.optString("i"))) n.put(m);
+        }
+        chatOut = n;
+        chatOutSave();
+    }
+
+    private void chatSend(String s, long now) {
+        while (chatOut.length() >= OUT_MAX) chatOutDrop(chatOut.optJSONObject(0) == null ? "" : chatOut.optJSONObject(0).optString("i"));
+        String id = now + "-" + (++outSeq);
+        JSONObject m = new JSONObject();
+        put(m, "i", id);
+        put(m, "x", s);
+        put(m, "t", now);
+        put(m, "s", 0);
+        chatOut.put(m);
+        chatOutSave();
+        chatPatch(s, now, id);
+        chatPost(id, s, -1L);
+    }
+
+    private void chatRetry(String id, long now) {
+        int at = chatOutAt(id);
+        JSONObject m = at < 0 ? null : chatOut.optJSONObject(at);
+        if (m == null || m.optInt("s") == 0) return;
+        put(m, "s", 0);
+        chatOutSave();
+        chatPatch(m.optString("x"), m.optLong("t", now), id);
+        chatPost(id, m.optString("x"), Math.max(0L, now - m.optLong("t", now)));
+    }
+
+    /** ago ≥ 0 이면 다시 보내기: 처음 보낸 지 얼마나 지났는지를 함께 보내, 이미 받은 글이면 서버가 또 넣지 않는다. */
+    private void chatPost(final String id, String x, long ago) {
+        final JSONObject o = new JSONObject();
+        put(o, "v", "chat.send");
+        put(o, "arg", x);
+        put(o, "tab", "chat");
+        put(o, "qt", "p".equals(questTab) ? "p" : "c");
+        if (ago >= 0L) put(o, "ra", ago);
+        remAskT = 0L;
+        Wire.EX.execute(new Runnable() {
+            @Override
+            public void run() {
+                chatDone(id, ensureReg() ? Kid.call("POST", "/c/act", o.toString(), cid, csec) : null);
+            }
+        });
+    }
+
+    private void chatDone(String id, String r) {
+        boolean ok = okRes(r);
+        synchronized (this) {
+            int at = chatOutAt(id);
+            if (ok) {
+                if (at >= 0) chatOutDrop(id);
+            } else {
+                chatUnpatch(id);
+                if (at >= 0) put(chatOut.optJSONObject(at), "s", 1);
+                chatOutSave();
+            }
+        }
+        if (ok) {
+            remGot("chat", r);
+            return;
+        }
+        Runnable f = sendFail;
+        if (f != null) f.run();
+    }
+
+    /** 못 보낸 글을 대화 화면의 맨 아래(입력 칸 바로 위)에 끼운다. */
+    private String chatWithOut(String scr) {
+        boolean any = false;
+        for (int i = 0; i < chatOut.length(); i++) any |= chatOut.optJSONObject(i) != null && chatOut.optJSONObject(i).optInt("s") == 1;
+        if (!any) return scr;
+        try {
+            JSONObject o = new JSONObject(scr);
+            JSONObject bx = o.getJSONArray("blocks").getJSONObject(2);
+            JSONArray k = bx.getJSONArray("kids"), n = new JSONArray();
+            for (int i = 0; i < k.length() - 1; i++) n.put(k.get(i));
+            SimpleDateFormat f = new SimpleDateFormat("M/d HH:mm", Locale.KOREA);
+            for (int i = 0; i < chatOut.length(); i++) {
+                JSONObject m = chatOut.optJSONObject(i);
+                if (m == null || m.optInt("s") != 1) continue;
+                n.put(b("msg", "text", m.optString("x"), "me", "1", "time", f.format(new Date(m.optLong("t", 0L))),
+                        "fail", "못 보냄", "again", "다시 보내기", "act", "chat.retry:" + m.optString("i"), "del", "지우기", "act2", "chat.drop:" + m.optString("i")));
+            }
+            n.put(k.get(k.length() - 1));
+            bx.put("kids", n);
+            return o.toString();
+        } catch (Exception e) {
+            return scr;
+        }
+    }
+
+    // ───────── 의견 보내기(s588) ─────────
+    private void fbSend(String x) {
+        String s = x == null ? "" : x.trim();
+        if (s.isEmpty()) return;
+        if (s.length() > FB_MAX_LEN) s = s.substring(0, FB_MAX_LEN);
+        fbTxt = s;
+        fbErr = "";
+        fbSt = 2;
+        dirty = true;
+        final JSONObject o = new JSONObject();
+        put(o, "x", s);
+        put(o, "av", appVer);
+        Wire.EX.execute(new Runnable() {
+            @Override
+            public void run() {
+                String r = ensureReg() ? Kid.call("POST", "/c/fb", o.toString(), cid, csec) : null;
+                synchronized (Engine.this) {
+                    if (okRes(r)) {
+                        fbSt = fbSt == 2 ? 3 : fbSt;
+                        fbTxt = "";
+                    } else {
+                        String e = "";
+                        try {
+                            e = r == null ? "" : new JSONObject(r).optString("err", "");
+                        } catch (Exception x2) {
+                            e = "";
+                        }
+                        fbErr = e.isEmpty() ? "보내지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요" : e;
+                        fbSt = fbSt == 2 ? 1 : fbSt;
+                    }
+                    dirty = true;
+                }
+            }
+        });
+    }
+
+    private static final int FB_MAX_LEN = 1000;
+
+    private String fbSheet() {
+        JSONArray a = new JSONArray();
+        a.put(b("head", "text", "의견 보내기"));
+        if (fbSt == 3) {
+            a.put(b("text", "text", "고마워요! 의견을 잘 받았어요. 앱을 고칠 때 꼭 살펴볼게요.", "big", "1"));
+        } else if (fbSt == 2) {
+            a.put(b("text", "text", "보내는 중이에요…"));
+        } else {
+            a.put(b("text", "text", "불편한 점이나 있었으면 하는 기능을 적어 주세요. 글과 앱 버전만 보내져요. 이름 · 전화번호 · 주소는 적지 말아 주세요.", "sub", "1"));
+            a.put(b("memo", "hint", "예) 도착 알림이 늦게 와요", "val", fbTxt, "max", String.valueOf(FB_MAX_LEN), "btn", "보내기", "act", "fb.send"));
+            if (!fbErr.isEmpty()) a.put(b("text", "text", fbErr, "tone", "1"));
+            a.put(b("text", "text", "급한 일은 여기 말고 가족이나 119에 바로 알려 주세요.", "sub", "1"));
+        }
+        a.put(oneBtn("닫기", "fb.close", "0"));
+        return wrap("scroll", a);
+    }
+
+    private JSONObject oneBtn(String label, String act, String on) {
+        JSONArray it = new JSONArray();
+        it.put(b("i", "label", label, "act", act, "on", on));
+        JSONObject bt = b("btns");
+        put(bt, "items", it);
+        return bt;
+    }
+
+    // ───────── 가족과 연결하기(s588) ─────────
+    static final String PARENT_APP = "https://play.google.com/store/apps/details?id=com.dullyyj.subway";
+
+    private String pairUrl() {
+        return Kid.BASE + "/q?k=" + pairCode;
+    }
+
+    /** 카톡 · 문자로 보낼 글. */
+    private String pairShareText() {
+        return "길동무 패밀리에서 가족 연결을 부탁해요.\n\n1. 휴대폰에 '길동무' 앱을 깔아요\n" + PARENT_APP + "\n2. 아래 링크를 열고 '길동무로 열기'를 눌러요 (10분 안에)\n" + pairUrl() + "\n\n링크가 안 열리면 길동무 설정 › 길동무 패밀리 연결에 비밀키를 넣어 주세요\n비밀키: " + pairCode;
+    }
+
+    private String linkSheet() {
+        JSONArray a = new JSONArray();
+        a.put(b("head", "text", "가족과 연결하기"));
+        if (linked > 0) {
+            a.put(b("text", "text", "연결됐어요!", "big", "1"));
+            a.put(b("text", "text", "이제 홈 아래 단추로 안전 도착 · 데리러 와줘 · 긴급 호출을 가족에게 보낼 수 있어요."));
+            if (loc && !perm.isEmpty()) {
+                a.put(b("text", "text", "📍 " + permTitle(perm) + ". " + permHelp(perm), "tone", "1"));
+                a.put(oneBtn("설정 열기", "perm.open", "0"));
+            }
+            a.put(b("text", "text", "가족을 더 연결하거나 끊는 일은 설정 › 관리에서 해요.", "sub", "1"));
+            a.put(oneBtn("좋아요", "link.close", "1"));
+            return wrap("scroll", a);
+        }
+        if (pairCode.isEmpty()) {
+            if (pairBusy) a.put(b("text", "text", "QR을 만들고 있어요…"));
+            else {
+                a.put(b("text", "text", pairErr.isEmpty() ? "10분이 지나 QR과 비밀키가 끝났어요. 새로 만들어 주세요." : "QR을 만들지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.", "tone", "1"));
+                a.put(oneBtn("다시 만들기", "pair.new", "1"));
+            }
+        } else {
+            a.put(b("text", "text", "① 가족 폰에 '길동무' 앱을 깔아요\n② 길동무 설정 › 길동무 패밀리 연결을 열어요\n③ 이 QR을 찍거나 비밀키를 넣어요"));
+            a.put(b("qr", "text", pairUrl()));
+            a.put(b("text", "text", "비밀키  " + pairCode, "big", "1"));
+            JSONArray it = new JSONArray();
+            it.put(b("i", "label", "카톡 · 문자로 보내기", "act", "link.share", "on", "1"));
+            it.put(b("i", "label", "새로 만들기", "act", "pair.new", "on", "0"));
+            JSONObject bt = b("btns");
+            put(bt, "items", it);
+            a.put(bt);
+            a.put(b("text", "text", "10분 동안만 쓸 수 있어요. 이 키를 넣은 사람은 내 위치를 볼 수 있으니 꼭 가족에게만 보내 주세요.", "sub", "1"));
+        }
+        a.put(oneBtn("닫기", "link.close", "0"));
+        return wrap("scroll", a);
+    }
+
+    /** 홈 위로 올라오는 창: 가족과 연결하기 · 의견 보내기. 없으면 빈 글. */
+    synchronized String moreSheet() {
+        if (!consented()) return "";
+        if (linkOpen) return linkSheet();
+        return fbSt != 0 ? fbSheet() : "";
+    }
+
+    /** 긴급 호출을 못 보냈을 때 문자 앱에 미리 채워 줄 글(보내는 것은 사람이 누른다). */
+    synchronized String sosSms() {
+        double[] p = fixNow(30 * 60000L);
+        return "긴급 호출이에요. 도와주세요!" + (p == null ? "" : String.format(Locale.US, "\n제 위치: https://www.google.com/maps/search/?api=1&query=%.6f,%.6f", p[0], p[1])) + "\n(길동무 패밀리에서 보냄)";
+    }
+
     private void kidPair() {
+        pairBusy = true;
         pairErr = "";
         pairCode = "";
         pairExp = 0L;
@@ -1280,6 +1649,7 @@ final class Engine {
     }
 
     private synchronized void pairGot(String r) {
+        pairBusy = false;
         String code = "";
         try {
             JSONObject o = new JSONObject(r == null ? "{}" : r);
@@ -1306,6 +1676,8 @@ final class Engine {
         linked = 0;
         Poke.setCallOk(false);
         store.put("lnk", "0");
+        store.put("permsent", "?");
+        chatOutClear();
         pairCode = "";
         pairExp = 0L;
         fam = new JSONArray();
@@ -1339,6 +1711,7 @@ final class Engine {
         unPend = unPend.isEmpty() ? k : unPend + "," + k;
         store.put("unp", unPend);
         linked = Math.max(0, Math.min(linked - 1, fam.length()));
+        if (linked == 0) chatOutClear();
         store.put("lnk", String.valueOf(linked));
         Poke.setCallOk(linked > 0);
         dirty = true;
@@ -1632,6 +2005,8 @@ final class Engine {
     private String homeScreen() {
         long now = lastNow;
         JSONArray body = new JSONArray();
+        if (linked <= 0) body.put(linkCard());                          // s588: 연결 전에는 맨 위에 크게 — 연결하면 사라진다
+        else if (loc && permWarn(now)) body.put(permCard());
         String[] w = weatherParts();                                   // ① 날씨 · ② 애니메이션(장면) · ③ 길동무 친구들 — 세 칸으로 나눈다
         JSONArray wk = new JSONArray();
         JSONObject wl = tx(w[0], 15, true, "text", w[1].isEmpty() ? 0 : 3);                    // 날씨 박스: "아라동 7도예요. 맑아요."
@@ -1690,15 +2065,36 @@ final class Engine {
         return o.toString();
     }
 
-    /** 놀기 박스 밖(바로 아래) 두 단추. 연결된 부모님이 없으면 회색이고(눌러도 아무것도 보내지 않고 안내만) 있으면 초록 · 주황. */
+    private JSONObject linkCard() {
+        JSONArray k = new JSONArray();
+        k.put(tx("🏡 아직 연결된 가족이 없어요", 15, true, "text", 3));
+        k.put(tx("가족과 연결하면 내 위치와 안전 도착 · 긴급 호출이 가족에게 가요. 1분이면 끝나요.", 12, false, "sub", 10));
+        k.put(nd("button", "s", "가족과 연결하기", "act", callAct("link.open"), "h", 46, "size", 14, "bold", true, "fill", "gold", "tc", "dark".equals(theme()) ? "#121214" : "#FFFFFF", "line", "gold", "r", 23));
+        return nd("panel", "pad", pad(12, 8, 12, 0), "ip", pad(16, 14, 16, 14), "line", "gold", "kids", k);
+    }
+
+    private JSONObject permCard() {
+        JSONArray k = new JSONArray();
+        k.put(tx("📍 " + permTitle(perm), 14, true, "text", 3));
+        k.put(tx(permHelp(perm), 12, false, "sub", 10));
+        JSONArray bs = new JSONArray();
+        if ("bg".equals(perm)) bs.put(nd("button", "s", "나중에", "act", callAct("perm.later"), "h", 40, "size", 12.5, "bold", true, "fill", "card2", "tc", "text", "line", "border", "r", 20));
+        bs.put(nd("button", "s", "설정 열기", "act", callAct("perm.open"), "h", 40, "size", 12.5, "bold", true, "fill", "card", "tc", "#E8590C", "line", "#E8590C", "r", 20));
+        k.put(nd("row", "gap", 8, "kids", bs));
+        return nd("panel", "pad", pad(12, 8, 12, 0), "ip", pad(16, 12, 16, 12), "line", "#E8590C", "kids", k);
+    }
+
+    /** 놀기 박스 밖(바로 아래) 세 단추(긴급 호출은 연결 전에도 눌러 119 안내를 받는다). 연결된 부모님이 없으면 회색이고(눌러도 아무것도 보내지 않고 안내만) 있으면 초록 · 주황. */
     private JSONObject callButtons() {
         boolean on = linked > 0;
         JSONArray k = new JSONArray();
-        k.put(nd("button", "s", "✅ 안전 도착", "act", callAct("kid.arr"), "h", 40, "size", 12.5, "bold", true,
+        k.put(nd("button", "s", "✅ 안전 도착", "act", callAct("kid.arr"), "h", 40, "size", 12, "bold", true,
                 "fill", on ? "card" : "card2", "line", on ? "#2F9E44" : "border", "tc", on ? "#2F9E44" : "sub", "r", 20));
-        k.put(nd("button", "s", "🚗 데리러 와줘", "act", callAct("kid.pick"), "h", 40, "size", 12.5, "bold", true,
+        k.put(nd("button", "s", "🚗 데리러 와줘", "act", callAct("kid.pick"), "h", 40, "size", 12, "bold", true,
                 "fill", on ? "card" : "card2", "line", on ? "#E8590C" : "border", "tc", on ? "#E8590C" : "sub", "r", 20));
-        return nd("row", "gap", 8, "pad", pad(12, 0, 12, 10), "kids", k);
+        k.put(nd("button", "s", "🔔 긴급 호출", "act", callAct("kid.sos"), "h", 40, "size", 12, "bold", true,
+                "fill", "#E03131", "line", "#E03131", "tc", "#FFFFFF", "r", 20));
+        return nd("row", "gap", 6, "pad", pad(12, 0, 12, 10), "kids", k);
     }
 
     private static JSONObject btnRow(String[][] items, int padB) {
@@ -1772,7 +2168,7 @@ final class Engine {
 
     private String chatScreen() {
         String r = remGet("chat");
-        return r.isEmpty() ? chatLocal() : r;
+        return chatWithOut(r.isEmpty() ? chatLocal() : r);
     }
 
     private String chatLocal() {
@@ -1810,11 +2206,16 @@ final class Engine {
         a.put(b("head", "text", "설정"));
         a.put(b("switch", "label", "어두운 화면", "on", "dark".equals(theme()) ? "1" : "0", "act", "theme.toggle"));
         a.put(b("gap", "h", "6"));
-        JSONArray it = new JSONArray();
-        it.put(b("i", "label", "관리", "act", "mg.open", "on", "0"));
-        JSONObject bt = b("btns");
-        put(bt, "items", it);
-        a.put(bt);
+        if (linked <= 0) a.put(oneBtn("가족과 연결하기", "link.open", "1"));
+        if (loc && !perm.isEmpty()) {
+            a.put(b("text", "text", "📍 " + permTitle(perm) + ". " + permHelp(perm), "tone", "1"));
+            a.put(oneBtn("휴대폰 설정 열기", "perm.open", "1"));
+        }
+        a.put(oneBtn("관리", "mg.open", "0"));
+        a.put(b("text", "text", "위치 공유 · 가족 더 연결하기 · 연결 끊기 · 동의 철회는 관리에서 해요.", "sub", "1"));
+        a.put(b("gap", "h", "6"));
+        a.put(oneBtn("의견 보내기", "fb.open", "0"));
+        if (!appVer.isEmpty()) a.put(b("text", "text", "앱 버전 " + appVer, "sub", "1"));
         return wrap("scroll", a);
     }
 
@@ -2039,11 +2440,36 @@ final class Engine {
             if (!loc) trackClear();
             shareTell(loc);
             res = loc ? cmd("perm") : cmd("loc.stop");
-        } else if (v.equals("loc.denied")) {
-            loc = false;
-            trackClear();
-            shareTell(false);
-        } else if (v.equals("pair.new") && mg == 4) {
+        } else if (v.equals("perm.open")) {
+            res = cmd("perm.open");
+        } else if (v.equals("perm.later")) {
+            store.put("permlater", String.valueOf(now));
+            dirty = true;
+        } else if (v.equals("link.open")) {
+            if (consented()) {
+                linkOpen = true;
+                if (linked <= 0 && (pairCode.isEmpty() || pairExp - now < 2 * 60000L)) kidPair();
+            }
+        } else if (v.equals("link.close")) {
+            linkOpen = false;
+            dirty = true;
+        } else if (v.equals("link.share")) {
+            if (linkOpen && !pairCode.isEmpty()) {
+                JSONObject o = new JSONObject();
+                put(o, "cmd", "share");
+                put(o, "title", "길동무 패밀리 연결");
+                put(o, "text", pairShareText());
+                res = o.toString();
+            }
+        } else if (v.equals("fb.open")) {
+            fbSt = 1;
+            fbErr = "";
+        } else if (v.equals("fb.close")) {
+            fbSt = 0;
+            fbErr = "";
+        } else if (v.equals("fb.send")) {
+            if (fbSt == 1) fbSend(arg);
+        } else if (v.equals("pair.new") && (mg == 4 || (linkOpen && linked <= 0))) {          // s588: 첫 연결은 비밀번호 없이 · 이미 가족이 있으면 관리(비밀번호)에서만
             kidPair();
         } else if (v.equals("pair.unlink") && mg == 4) {
             kidUnlink();
@@ -2053,9 +2479,12 @@ final class Engine {
             String s = arg == null ? "" : arg.trim();
             if (s.length() > CHAT_MAX_LEN) s = s.substring(0, CHAT_MAX_LEN);
             if (!s.isEmpty()) {
-                chatPatch(s, now);
-                kidAct("chat.send", s);
+                chatSend(s, now);
             }
+        } else if (v.startsWith("chat.retry:")) {
+            chatRetry(v.substring(11), now);
+        } else if (v.startsWith("chat.drop:")) {
+            chatOutDrop(v.substring(10));
         } else if (v.startsWith("quest.tab:")) {
             questTab = v.substring(10).equals("p") ? "p" : "c";
             remAskT = 0L;
@@ -2096,7 +2525,9 @@ final class Engine {
                 mg = 0;
                 mgTmp = "";
                 mgErr = "";
-            } else if (!dressOpen && !promptId.isEmpty()) promptShut = true;
+            } else if (linkOpen) linkOpen = false;
+            else if (fbSt != 0) fbSt = 0;
+            else if (!dressOpen && !promptId.isEmpty()) promptShut = true;
             dressOpen = false;
         } else if (v.startsWith("kid.pick:")) {
             String[] p = v.substring(9).split(":");

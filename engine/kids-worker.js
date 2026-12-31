@@ -602,7 +602,7 @@ async function callRequest(env, DB, cid, body, now) {
   let id;
   if (opened) {                                                         // 아직 안 끝난 호출을 또 누르면 카드를 늘리지 않고 그 카드를 새로(미확인으로) 올리고 다시 알린다
     id = opened.id;
-    await DB.prepare('UPDATE calls SET t=?,la=?,lo=?,pl=?,st=0,at=0 WHERE id=?').bind(now, keep ? la : 0, keep ? lo : 0, place, id).run();
+    await DB.prepare('UPDATE calls SET t=?,la=?,lo=?,pl=?,st=0,at=0,rn=0 WHERE id=?').bind(now, keep ? la : 0, keep ? lo : 0, place, id).run();
   } else {
     id = rid();
     await DB.prepare('INSERT INTO calls(id,cid,k,t,la,lo,pl,st,at) VALUES(?,?,?,?,?,?,?,0,0)').bind(id, cid, k, now, keep ? la : 0, keep ? lo : 0, place).run();
@@ -617,11 +617,29 @@ async function callRequest(env, DB, cid, body, now) {
       : { k: 'arr', title: '길동무', body: who(nm) + ' 안전하게 도착했다고 알렸어요' + near + ' · ' + clock(now), tag: 'arr' })), k === 'sos'));
   return { ok: true, id, linked, np, npw };
 }
+/** s588: 긴급 호출을 가족 누구도 확인하지 않았으면 약 1분 · 3분 뒤에 한 번씩 더 울린다(크론이 1분마다 본다). 확인 · 취소하면 멈춘다. */
+const SOS_AGAIN = [50000, 170000], SOS_AGAIN_MAX = 10 * 60000;
+async function sosAgain(env, DB, now) {
+  const rows = (await DB.prepare("SELECT id,cid,k,t,la,lo,pl,st,rn FROM calls WHERE k='sos' AND st=0 AND rn<? AND t<=? AND t>? LIMIT 200").bind(SOS_AGAIN.length, now - SOS_AGAIN[0], now - SOS_AGAIN_MAX).all()).results || [];
+  await inChunks(rows, 20, async (c) => {
+    if (now - c.t < SOS_AGAIN[c.rn]) return;
+    const u = await DB.prepare('UPDATE calls SET rn=? WHERE id=? AND st=0 AND rn=? AND t=?').bind(c.rn + 1, c.id, c.rn, c.t).run();          // 먼저 잡은 쪽만 보낸다
+    if (!(u && u.meta && u.meta.changes > 0)) return;
+    const min = Math.max(1, Math.round((now - c.t) / 60000));
+    await notifyParents(env, DB, c.cid, (nm) => Object.assign(callPopData(c, nm || '가족구성원'), { k: 'sos', title: '🚨 긴급 호출 · 아직 확인 전', body: who(nm) + ' ' + min + '분 전에 긴급 호출을 했어요. 지금 길동무를 열어 확인해 주세요', tag: 'sos' }), true);
+    await bump(DB, c.cid);
+  });
+}
 /** 같은 일을 두 번 보내지 않는다(비트가 처음 켜질 때만 true) */
 async function once(DB, id, bit) {
   const r = await DB.prepare('UPDATE trips SET pn=pn|? WHERE id=? AND (pn&?)=0').bind(bit, id, bit).run();
   return !!(r && r.meta && r.meta.changes > 0);
 }
+/** s588: 위치가 안 오거나 끊길 수 있는 까닭 — 가족구성원 앱이 알려 준 상태를 가족 화면 글로. */
+const LOC_WHY = { no: '폰의 위치 권한이 꺼져 있어요', gps: '폰의 위치 기능이 꺼져 있어요', crs: "폰에서 '정확한 위치'가 꺼져 있어요", bg: "폰 위치가 '앱 사용 중에만'이라 끊겼어요" };
+/** 위치가 아예 안 오게 하는 까닭이고, 그 뒤로 위치가 다시 온 적이 없다. */
+const whyCut = (c, loc) => !!(c && c.why && c.why !== 'bg' && LOC_WHY[c.why] && (!loc || loc.t < c.whyt + 120000));
+const FB_MAX = 1000, FB_DAY = 5, FB_KEEP = 365 * 86400000;
 const cut = (x, n) => (x.length > n ? x.slice(0, n - 1) + '…' : x);
 
 /** 등록 장소에 들어오거나 벗어나면 부모에게 알린다(같은 곳 · 같은 일은 5분에 한 번 — GPS 흔들림 · 오가는 것 방지). 도착 확인을 눌러 둔 곳('출발'한 이동)은 그쪽 알림이 있어 '왔어요'는 생략. */
@@ -660,17 +678,17 @@ async function battAlert(env, DB, cid, bt, now) {
 /** 1분마다(크론) 안전 점검: 위치 끊김 · 날씨. fetchFn 은 시험에서 바꿔 끼운다. */
 async function safetyCron(env, DB, now, fetchFn) {
   const kp = kstParts(now), night = kp.h >= 23 || kp.h < 6;
-  const rows = (await DB.prepare('SELECT o.cid cid, o.t t, o.la la, o.lo lo, o.dn dn, c.sh sh, c.stl stl, c.wx wx FROM (SELECT DISTINCT cid FROM links) l JOIN loc o ON o.cid=l.cid LEFT JOIN cst c ON c.cid=l.cid').all()).results || [];
+  const rows = (await DB.prepare('SELECT o.cid cid, o.t t, o.la la, o.lo lo, o.dn dn, c.sh sh, c.stl stl, c.wx wx, c.why why, c.whyt whyt FROM (SELECT DISTINCT cid FROM links) l JOIN loc o ON o.cid=l.cid LEFT JOIN cst c ON c.cid=l.cid').all()).results || [];
   for (const r of rows) {
     const fresh = now - r.t < STALE_MS;
     if (fresh && r.stl) await DB.prepare('UPDATE cst SET stl=0 WHERE cid=?').bind(r.cid).run();
-    if (!fresh && !r.stl && r.sh !== 0 && !night && now - r.t < 48 * 3600000) {
+    if (!fresh && !r.stl && r.sh !== 0 && !whyCut(r, r) && !night && now - r.t < 48 * 3600000) {
       await DB.prepare('INSERT OR IGNORE INTO cst(cid) VALUES(?)').bind(r.cid).run();
       const u = await DB.prepare('UPDATE cst SET stl=1 WHERE cid=? AND stl=0').bind(r.cid).run();
       if (u && u.meta && u.meta.changes > 0) {
         await bump(DB, r.cid);
         const dong = dongOf(r.dn);
-        await notifyParents(env, DB, r.cid, (nm) => ({ k: 'stale', title: '길동무', body: (nm || '가족구성원') + ' 위치가 ' + ago(now - r.t).replace(' 전', '') + ' 동안 들어오지 않아요 · 마지막 ' + (dong ? dong + ' ' : '') + clock(r.t), tag: 'stale' }));
+        await notifyParents(env, DB, r.cid, (nm) => ({ k: 'stale', title: '길동무', body: (nm || '가족구성원') + ' 위치가 ' + ago(now - r.t).replace(' 전', '') + ' 동안 들어오지 않아요 · 마지막 ' + (dong ? dong + ' ' : '') + clock(r.t) + (r.why === 'bg' ? " · 폰의 위치 권한이 '앱 사용 중에만'이에요" : ''), tag: 'stale' }));
       }
     }
     if (kp.h * 60 + kp.mi >= WX_AT && kp.h < 11 && String(r.wx || '') !== String(kp.ds) && now - r.t < 24 * 3600000) {
@@ -721,12 +739,13 @@ async function pruneOld(DB, now, env) {
   await DB.batch([DB.prepare('DELETE FROM calls WHERE t<?').bind(now - CALL_KEEP), DB.prepare('DELETE FROM subs WHERE exp<?').bind(now - 400 * DAY), DB.prepare('DELETE FROM routes WHERE t1<?').bind(now - RT_MAX_AGE), DB.prepare('DELETE FROM stops WHERE t<?').bind(now - STRANGE_KEEP), DB.prepare('DELETE FROM zt WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM drafts WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM lbs WHERE t<?').bind(now - LBS_KEEP), DB.prepare('DELETE FROM cons WHERE t<? AND cid NOT IN (SELECT cid FROM links)').bind(now - 2 * LBS_KEEP),          /* s543: 동의는 앱이 한 번만 보내므로, 아직 연결된 가족구성원의 동의 기록은 오래돼도 지우지 않는다 */
     // s542: 보관 기간(대화 7일 · 위치 기록 · 활동 3일)은 앱을 안 쓰는 가족구성원에게도 지킨다 — 전에는 그 가족구성원이 앱을 쓸 때만 지워져 오래된 기록이 남았다
     DB.prepare('DELETE FROM chat WHERE t<?').bind(now - CHAT_KEEP), DB.prepare('DELETE FROM locs WHERE t<?').bind(now - TRAIL_KEEP), DB.prepare('DELETE FROM trk WHERE t1<?').bind(now - TRAIL_KEEP), DB.prepare('DELETE FROM evs WHERE t<?').bind(now - EV_KEEP),
-    DB.prepare('DELETE FROM loc WHERE cid NOT IN (SELECT cid FROM links)'), DB.prepare('DELETE FROM codes WHERE exp<?').bind(now)]);
+    DB.prepare('DELETE FROM loc WHERE cid NOT IN (SELECT cid FROM links)'), DB.prepare('DELETE FROM codes WHERE exp<?').bind(now), DB.prepare('DELETE FROM fb WHERE t<?').bind(now - FB_KEEP)]);
   try { await pruneStale(DB, now, env); } catch (e) { /* 다음 차례에 다시 */ }          // 쓰다 만 장소 등록 · 고치기 임시본(주소 검색어 포함)은 하루 뒤 지운다
 }
 async function cron(env) {
   const DB = wrapDB(env), now = Date.now();
   await init(DB);
+  try { await sosAgain(env, DB, now); } catch (e) { /* 다음 분에 다시 */ }          // s588: 확인 안 된 긴급 호출 — 다른 일보다 먼저
   await tripsCron(env, DB, now);
   try { await pruneOld(DB, now, env); } catch (e) { /* 정리가 알림을 막지 않는다 */ }
   try { await encMigrate(env); } catch (e) { /* 옛 좌표 암호화 옮기기는 알림을 막지 않는다 */ }
@@ -899,7 +918,7 @@ async function addCol(DB, table, col, ddl) {              // 옛 표에 열을 �
   try { await DB.prepare('ALTER TABLE ' + table + ' ADD COLUMN ' + col + ' ' + ddl).run(); } catch (e) { /* 다른 요청이 먼저 덧붙였다 */ }
 }
 // s424: 서버가 새로 뜰 때마다 표 · 열 확인(약 70번)을 하던 것을 '버전 한 줄 확인'으로 바꿨다. 표 · 열을 고치면(아래 migrate) SCHEMA_V 도 올려야 새 서버가 다시 준비한다(시험이 지켜 준다).
-const SCHEMA_V = 's587-1';
+const SCHEMA_V = 's588-1';
 async function init(DB) {
   if (ready) return;
   try {
@@ -949,6 +968,7 @@ async function migrate(DB) {
     DB.prepare('CREATE INDEX IF NOT EXISTS lbs_c ON lbs(cid, pid, k, t)'),
     DB.prepare('CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, cid TEXT NOT NULL, k TEXT NOT NULL, t INTEGER NOT NULL, la REAL NOT NULL DEFAULT 0, lo REAL NOT NULL DEFAULT 0, pl TEXT NOT NULL DEFAULT \'\', st INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0)'),      // 긴급 호출(sos) · 데리러 와줘(pick) · 안전하게 도착(arr): st 0 새것 · 1 부모가 확인 · 2 가족구성원이 취소 · 3 끝남
     DB.prepare('CREATE INDEX IF NOT EXISTS calls_c ON calls(cid, k, t)'),
+    DB.prepare('CREATE TABLE IF NOT EXISTS fb(id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, h TEXT NOT NULL, av TEXT NOT NULL DEFAULT \'\', x TEXT NOT NULL)'),      // s588: 앱에서 보낸 의견(h = 하루 보낸 수를 세는 되돌릴 수 없는 표시 — 기기 번호는 남기지 않는다)
     DB.prepare('CREATE TABLE IF NOT EXISTS cons(cid TEXT PRIMARY KEY, v INTEGER NOT NULL, t INTEGER NOT NULL)'),      // 가족구성원 앱에서 보호자 · 본인 동의를 마친 기록(동의 증빙)
     DB.prepare('CREATE TABLE IF NOT EXISTS stops(id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, la REAL NOT NULL, lo REAL NOT NULL, t INTEGER NOT NULL, d INTEGER NOT NULL)'),      // 30분 넘게 머문 곳 기록(낯선 곳 판정용 · 30일)
     DB.prepare('CREATE INDEX IF NOT EXISTS stops_c ON stops(cid, id)'),
@@ -990,6 +1010,9 @@ async function migrate(DB) {
   await addCol(DB, 'loc', 'ha', 'REAL NOT NULL DEFAULT 0');                // 움직임 판단 기준점(위도 · 경도 · 시각) — 이 점에서 8m 넘게 벗어나면 '움직이는 중'이고 가는 방향을 새로 계산한다
   await addCol(DB, 'loc', 'hb', 'REAL NOT NULL DEFAULT 0');
   await addCol(DB, 'loc', 'hat', 'INTEGER NOT NULL DEFAULT 0');
+  await addCol(DB, 'calls', 'rn', 'INTEGER NOT NULL DEFAULT 0');            // s588: 확인하지 않은 긴급 호출을 다시 울린 횟수
+  await addCol(DB, 'cst', 'why', "TEXT NOT NULL DEFAULT ''");             // s588: 가족구성원 폰의 위치 상태(빈 글 = 괜찮음 · no 권한 꺼짐 · crs 대략만 · bg 앱을 쓸 때만 · gps 폰 위치 꺼짐)
+  await addCol(DB, 'cst', 'whyt', 'INTEGER NOT NULL DEFAULT 0');           // 그 상태를 받은 시각 — 그 뒤에 위치가 다시 왔으면 옛 까닭은 보이지 않는다
   await addCol(DB, 'devices', 'wt', 'INTEGER NOT NULL DEFAULT 0');        // 부모가 가족 화면(허브)을 마지막으로 보고 있던 시각 — 실시간(보는 중) 판단
   await addCol(DB, 'devices', 'ws', 'INTEGER NOT NULL DEFAULT 0');        // 이번에 이어서 보기 시작한 시각
   await addCol(DB, 'devices', 'ls', 'INTEGER NOT NULL DEFAULT 0');        // s542: 마지막으로 서버에 온 시각(하루에 한 번만 적는다) — 오래 안 쓴 기기의 연결 정리
@@ -1262,8 +1285,8 @@ async function childState(DB, cid, now) {
     if (loc) { m = hav(loc.la, loc.lo, r.la, r.lo); fresh = now - loc.t <= LOC_FRESH; }
     out.trip = { id: r.id, name: r.name, near: m != null && m <= ARR_M && fresh, dist: m == null ? '' : fmtDist(m), text: m == null ? r.name + '까지 위치를 확인하는 중이에요' : r.name + '까지 ' + fmtDist(m), hint: m != null && m <= ARR_M && fresh ? '도착했어요! 확인을 눌러요' : '도착하면 확인을 눌러요' };
   }
-  const cl = await DB.prepare("SELECT k,st FROM calls WHERE cid=? AND k IN ('sos','pick') AND st IN (0,1) AND t>? ORDER BY t DESC LIMIT 1").bind(cid, now - CALL_OPEN_MS).first();
-  if (cl) out.call = { k: cl.k, st: cl.st, text: cl.st === 1 ? callAck(cl.k) : '가족에게 알렸어요' };
+  const cl = await DB.prepare("SELECT k,st,rn FROM calls WHERE cid=? AND k IN ('sos','pick') AND st IN (0,1) AND t>? ORDER BY t DESC LIMIT 1").bind(cid, now - CALL_OPEN_MS).first();
+  if (cl) out.call = { k: cl.k, st: cl.st, text: cl.st === 1 ? callAck(cl.k) : cl.rn > 0 ? '아직 확인 전이라 가족에게 다시 알렸어요. 급하면 119에 전화해 주세요' : cl.k === 'sos' ? '가족에게 알렸어요. 확인하지 않으면 1분 뒤에 다시 알려요' : '가족에게 알렸어요' };
   out.cheers = ((await DB.prepare('SELECT x FROM cheers WHERE cid=? ORDER BY id LIMIT ?').bind(cid, MAX_CHEER).all()).results || []).map((r) => r.x);
   if (due) out.prompt = { id: due.r.id, name: due.r.name, text: hmTxt(due.r.hh, due.r.mm) + '까지 ' + due.r.name + '에 가야해요!' };
   return out;
@@ -1440,7 +1463,7 @@ async function hubScreen(DB, pid, cid, now) {
     subOk(DB, pid, now),
     DB.prepare('SELECT la,lo,acc,t,pla,plo,plt,dn,bt,ch,hd,hdt,mt FROM loc WHERE cid=?').bind(cid).first(),
     watchOf(DB, cid, now),
-    DB.prepare('SELECT sh FROM cst WHERE cid=?').bind(cid).first(),
+    DB.prepare('SELECT sh,why,whyt FROM cst WHERE cid=?').bind(cid).first(),
     ALL(DB.prepare('SELECT id,name,la,lo,hh,mm,days FROM places WHERE cid=? ORDER BY hh,mm LIMIT ?').bind(cid, MAX_PLACES)),
     ALL(DB.prepare("SELECT id,k,t,la,lo,pl,st FROM calls WHERE cid=? AND k IN ('sos','pick') AND st IN (0,1) AND t>? ORDER BY t DESC LIMIT 2").bind(cid, now - CALL_OPEN_MS)),
     walkRows(DB, cid, now - TRAIL_MS, now + 60000),
@@ -1502,13 +1525,14 @@ async function hubScreen(DB, pid, cid, now) {
   // 뭐하니?: 지금 상태 한두 줄 + 활동 기록(채팅처럼 아래로 갈수록 최근 — 지난 일은 '지난 활동 보기'로 올려 본다)
   const lines = alertLines(nm, pls, trips, loc, now);
   if (loc && cs.sh === 0) lines.unshift({ tone: 'warn', s: nm + '가 위치 공유를 껐어요 · 마지막 ' + clock(loc.t) });          // 안전 알림(s392): 위치가 안 오는 이유를 화면에서도 바로 알려 준다
+  else if (whyCut(cs, loc) || (cs.why === 'bg' && loc && now - loc.t >= STALE_MS)) lines.unshift({ tone: 'warn', s: nm + ' ' + LOC_WHY[cs.why] + (loc ? ' · 마지막 ' + clock(loc.t) : '') });          // s588: 까닭을 알면 까닭을 말한다('앱 사용 중에만'은 실제로 끊겼을 때만)
   else if (loc && now - loc.t >= STALE_MS) lines.unshift({ tone: 'warn', s: '위치가 ' + ago(now - loc.t).replace(' 전', '') + ' 동안 들어오지 않아요 · 마지막 ' + clock(loc.t) });
   { const me = await DB.prepare('SELECT ft,t FROM devices WHERE id=?').bind(pid).first(); if (me && !me.ft && now - me.t > 60000) lines.unshift({ tone: 'warn', s: '이 폰은 알림을 받을 수 없어요 · 휴대폰 설정에서 길동무 알림을 켜 주세요' }); }          // s542: 알림 토큰이 없는 부모는 긴급 호출도 못 받는다 — 화면에서라도 알린다
   if (loc && loc.bt >= 0 && loc.bt <= BATT_LOW && !loc.ch && now - loc.t < 30 * 60000) lines.unshift({ tone: 'warn', s: nm + ' 폰 배터리 ' + loc.bt + '%' });
   const st = [];                                                                   // 상태 글: {s, bold, color, size} — 칸에는 정확히 2줄(한 줄씩 · 길면 … 으로 줄임), 3째 줄부터는 아래 목록 맨 위 줄로 넘긴다
   if (!loc) {
     st.push({ s: nm + '의 위치를 아직 받지 못했어요', size: 13, bold: true, color: 'text' });
-    if ((locAskAt.get(cid) || 0) > now - LOC_ASK_GAP) st.push({ s: '가족구성원 폰에 위치를 요청했어요 · 곧 나타나요', size: 11.5, bold: false, color: 'sub' });
+    if (!whyCut(cs, loc) && (locAskAt.get(cid) || 0) > now - LOC_ASK_GAP) st.push({ s: '가족구성원 폰에 위치를 요청했어요 · 곧 나타나요', size: 11.5, bold: false, color: 'sub' });
   }
   else if (!lines.length) st.push({ s: locHead(nm, loc, now), size: 13, bold: true, color: 'text' }, { s: pls.length ? '오늘은 도착해야 할 장소가 없어요' : '장소를 등록하면 도착 여부를 알려 드려요', size: 11.5, bold: false, color: 'sub' });
   for (const l of lines) st.push({ s: l.s, size: 13, bold: true, color: l.tone === 'warn' ? 'orange' : l.tone === 'ok' ? 'gold' : 'text' });
@@ -1855,7 +1879,7 @@ async function saveFt(DB, id, tk, now) {
 }
 // ───────── 개인정보 처리방침 · 위치기반서비스 이용약관 공개 쪽(s430) ─────────
 // LEGAL-BEGIN (tools/embed-legal.py 가 만든다 — 직접 고치지 말고 docs/legal 을 고친 뒤 다시 실행)
-const LEGAL_DOCS = {"privacy": "# 길동무 패밀리 개인정보 처리방침\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n{{OP_NAME}}(이하 \"운영자\")는 「개인정보 보호법」 제30조와 「위치정보의 보호 및 이용 등에 관한 법률」(이하 \"위치정보법\")에 따라, \"길동무 패밀리\"(가족구성원용 앱)와 \"길동무\"(부모용 앱)의 가족 기능(이하 \"서비스\")을 이용하는 분의 개인정보와 개인위치정보를 어떻게 처리하는지 알려 드립니다.\n\n## 1. 서비스가 하는 일\n부모(보호자)가 연결한 가족구성원의 휴대폰 위치를 부모에게 보여 주고, 도착·출발·낯선 곳·날씨·배터리 같은 안전 알림과 가족 대화·미션 기능을 제공합니다.\n\n## 2. 처리하는 개인정보와 개인위치정보\n\n| 구분 | 항목 | 처리 목적 | 보유 기간 |\n|---|---|---|---|\n| 가족구성원 위치 | 현재 위치(위도·경도·정확도·시각), 이동 방향 | 부모에게 현재 위치 표시 | 새 위치로 바뀔 때까지(연결을 끊으면 즉시 삭제) |\n| 가족구성원 위치 기록 | 지난 위치 점 | 지난 길 표시, 낯선 곳 판단 | **3일** |\n| 지난 길 | 출발~도착 경로 | 지난 경로 보기 | **7일 · 최대 10개** |\n| 머문 곳 | 30분 넘게 머문 위치 | 낯선 곳 알림 판단 | **30일 · 최대 200개** |\n| 이벤트 | 도착·출발·알림 기록 | 부모에게 알림 기록 표시 | **3일 · 최대 150개** |\n| 동네 이름 | 가족구성원 기기가 위치로 알아낸 시·동 이름 | 부모 화면에 동네 표시 | 위치와 함께(새 위치로 바뀔 때까지) |\n| 기기 상태 | 배터리 잔량·충전 여부 | 배터리 부족 알림 | 최신 값만 보관 |\n| 긴급 호출·데리러 와줘 | 가족구성원이 누른 종류, 누른 시각, 그때의 위치와 가까운 장소 이름 | 보호자에게 알림 | **7일** |\n| 장소 등록 | 부모가 등록한 장소 이름·위치·시각 | 도착·출발 알림 | 부모가 삭제하거나 연결을 끊을 때까지 |\n| 대화 | 가족 대화 글 | 가족 소통 | **7일 · 최대 300개** |\n| 미션·응원문구 | 미션, 응원문구 | 가족 소통 | 최대 100개(미션) · 연결을 끊을 때까지 |\n| 법정대리인 확인 | 보호자 기기 번호, 확인한 시각·버전(\"만 14세 미만이면 법정대리인이며, 가족구성원은 만 13세 이상\" 선언) | 가족구성원 위치를 보기 전 법정대리인 확인 | 보호자 기기가 삭제될 때까지 |\n| 동의 기록 | 가족구성원 기기 번호, 동의 버전·시각 | 보호자·가족구성원 동의 증빙 | 약 400일 |\n| 위치 이용·제공 사실 | 시각, 가족구성원 기기 번호, 보호자 기기 번호, 종류(화면 보기 · 알림). **좌표는 포함하지 않음** | 위치정보법 제16조 의무 이행 | **약 200일(6개월 이상)** — 연결을 끊어도 이 기간은 보관 |\n| 구독 정보 | 구글 Play 구매 토큰, 구독 상태, 이용 기간이 끝나는 시각, 보호자 기기 번호 | 유료 기능(가족구성원 실시간 위치 보기) 이용 자격 확인 | 구독이 끝난 뒤 약 13개월(분쟁·문의 대응) 후 삭제 |\n| 이용 통계 | 날짜별 가입·연결·확인·호출·구독 **횟수**(누가 했는지는 남기지 않음) | 서비스 개선과 운영 | 개인을 식별할 수 없는 통계로 보관 |\n| 기기 식별 | 서비스가 만든 임의의 기기 번호·비밀키, 푸시 알림 토큰 | 기기 연결·알림 전송 | 연결을 끊을 때까지 |\n| 부모가 입력한 주소 | 장소 등록 때 검색한 주소·장소 이름 | 지도 위치 찾기 | 등록 작업 중에만 임시 보관(등록·취소 시 삭제, 쓰다 만 것은 1일 뒤 삭제) |\n\n- 이름, 전화번호, 이메일, 사진 같은 직접 식별정보는 **수집하지 않습니다**. (별명은 보호자가 정하는 이름입니다.)\n- 광고 식별자는 사용하지 않으며, 광고·분석 SDK를 넣지 않습니다.\n\n- **만 13세 이상**만 이용할 수 있습니다. 만 14세 미만 가족구성원은 법정대리인(보호자)의 동의가 필요하며, 가족구성원 위치를 보기 전에 앱에서 이를 확인합니다. 확인 전에는 위치·알림이 보호자에게 제공되지 않습니다.\n\n## 3. 위치를 보내는 주기\n- 평소: 멈춰 있으면 약 5분마다 보냅니다. 움직이는 동안에는 실제로 지나간 길을 보여 주기 위해 약 5초마다 위치를 기록해 약 1분마다 모아 보내며, 통신이 안 되면 휴대폰에 최대 24시간 두었다가 다시 연결될 때 보냅니다(위치 공유를 끄거나 연결을 끊으면 휴대폰에 남은 기록도 지웁니다). 오래 가만히 있고 등록한 장소·약속과 멀리 떨어져 있으면 배터리를 아끼기 위해 약 8분마다 보낼 수 있습니다.\n- **긴급 호출·데리러 와줘**를 누른 뒤 30분 동안은 보호자가 지도를 보지 않아도 빠른 주기(2.5~15초)로 보냅니다.\n- **보호자가 지도를 보고 있는 동안**: 2.5~15초마다 보내 실시간처럼 보여 줍니다(보호자가 화면을 닫으면 곧 평소로 돌아갑니다). 이때 가족구성원 앱의 맨 위 줄과 알림에 \"부모님이 지금 내 위치를 보고 있어요\"가 표시됩니다.\n\n## 4. 개인정보를 제3자에게 제공하는 경우\n- 가족구성원의 위치는 **연결된 보호자에게만** 제공됩니다. 그 밖의 제3자에게 제공하지 않습니다. (법령에 따른 요청이 있는 경우는 제외)\n\n## 5. 처리 위탁 및 국외 이전\n서비스 운영을 위해 아래 사업자의 서비스를 사용합니다. 아래 사업자의 서버는 국외에 있을 수 있습니다.\n\n| 수탁자 | 위탁 업무 | 이전되는 항목 | 비고 |\n|---|---|---|---|\n| Cloudflare, Inc. | 서버 운영, 데이터베이스 보관 | 2항의 서버 보관 항목 전체 | 국외 처리 가능 |\n| Google LLC (Firebase Cloud Messaging) | 푸시 알림 전송 | 푸시 토큰, 알림 문구 | 국외 처리 가능 |\n| Google LLC (Google Play 결제 · Play Developer API) | 유료 구독 결제 처리, 구독 확인 | 구매 토큰(운영자 서버가 구글에 확인) | 카드 등 결제 정보는 구글이 처리하며 운영자는 받지 않습니다. 국외 처리 가능 |\n| Open-Meteo | 날씨·대기질 조회 | 대략의 위치(좌표, 소수 2자리 · 약 1km 단위) | 개인 식별 정보 없음 |\n| OpenFreeMap / OpenStreetMap | 지도 이미지 | 보고 있는 지도 범위 | 개인 식별 정보 없음 |\n| Kakao (로컬 API, 운영자 서버 경유) | 주소·장소 검색 | 검색어 | 보호자가 장소 등록 때 검색한 때만. 같은 검색을 빠르게 하려고 운영자 서버가 검색어와 결과를 최대 90일 임시 저장할 수 있으며, 이용자 식별 정보는 함께 저장하지 않습니다 |\n| 기기 운영체제(안드로이드 위치 변환 기능) | 가족구성원 기기가 위치로 동네 이름을 알아내는 기능 | 기기 안에서 처리되며, 기기 제조사·구글 서비스로 위치가 전달될 수 있습니다 | 운영자 서버를 거치지 않음 |\n\n## 6. 보호자와 가족구성원의 권리\n- 보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치·경로·머문 곳·장소·대화·미션·알림 기록이 **즉시 삭제**됩니다(법정 보관 대상인 6항의 이용·제공 사실 자료는 제외).\n- 가족구성원은 가족구성원 앱 설정에서 위치 공유를 끄거나 동의를 철회할 수 있습니다.\n- 만 14세 미만 가족구성원의 개인정보는 법정대리인(보호자)의 동의를 받아 처리하며, 서비스는 가족구성원 본인의 동의도 함께 받습니다.\n- 열람·정정·삭제·처리정지 요청은 아래 연락처로 하실 수 있습니다. 10일 안에 답변드립니다.\n- 개인위치정보의 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 위치정보법 제16조에 따라 약 200일 보관합니다. 연결을 끊거나 삭제를 요청하셔도 이 자료는 법정 기간 동안 남습니다.\n\n## 7. 파기\n보유 기간이 지나거나 목적을 이룬 개인정보는 지체 없이 삭제합니다. 서버는 10분마다 기간이 지난 기록을 지웁니다. 삭제된 정보는 복구하지 않습니다.\n\n## 8. 안전성 확보 조치\n- 기기와 서버 사이의 통신은 암호화(HTTPS)합니다.\n- 기기별 비밀키로 요청을 확인하고, 연결된 보호자만 해당 가족구성원의 정보를 볼 수 있습니다.\n- 기록은 위 기간이 지나면 자동으로 지웁니다.\n\n## 9. 개인정보 보호책임자 및 문의\n- 책임자: {{OP_MGR}}\n- 연락처: {{OP_CONTACT}}\n- 침해 신고·상담: 개인정보침해신고센터 (privacy.kisa.or.kr, 118), 개인정보분쟁조정위원회 (kopico.go.kr, 1833-6972)\n\n## 10. 변경\n이 방침이 바뀌면 시행 7일 전에 앱과 {{LEGAL_URL}}에 알립니다. 수집 항목이나 위치 보고 방식이 달라지는 중요한 변경은 보호자와 가족구성원의 동의를 다시 받습니다.\n", "terms": "# 길동무 패밀리 위치기반서비스 이용약관\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n## 제1조 (목적)\n이 약관은 {{OP_NAME}}가 제공하는 길동무 패밀리 서비스(이하 \"서비스\")의 이용과 관련해 운영자와 이용자(보호자·가족구성원)의 권리와 의무를 정합니다.\n\n## 제2조 (용어)\n1. \"보호자\": 가족구성원을 보호할 법적 권한이 있는 사람으로, 가족구성원 휴대폰과 연결한 사람.\n2. \"가족구성원\": 길동무 패밀리 앱을 쓰며 위치를 알리는 사람.\n3. \"개인위치정보\": 가족구성원의 위치(위도·경도·시각)에 관한 정보.\n4. \"위치기반서비스\": 개인위치정보를 이용해 제공하는 이 서비스의 기능 일체.\n\n## 제3조 (서비스 내용)\n1. 가족구성원의 현재 위치와 지난 길 보기\n2. 장소 등록과 도착·출발·낯선 곳·날씨·배터리 알림, 긴급 호출·데리러 와줘\n3. 가족 대화, 미션, 응원문구\n\n## 제3조의2 (유료 구독)\n1. 가족구성원 앱, 긴급 호출·데리러 와줘 알림은 구독과 관계없이 무료입니다. 보호자 앱에서 가족구성원의 실시간 위치를 보는 기능은 유료 구독이 필요할 수 있습니다. 유료로 바뀌는 시점은 앱과 이 약관으로 미리 알립니다.\n2. 요금은 월 2,900원(부가가치세 포함)이며, 한 달 단위로 결제되는 정기결제입니다(연 단위 요금제는 없습니다). 처음 구독하면 14일 무료 체험이 주어질 수 있으며, **체험 기간이 끝나기 전에 해지하지 않으면 월 2,900원이 자동으로 결제되고 이후 매달 갱신됩니다.**\n3. 결제·해지·환불은 구글 Play 의 정기결제 정책과 구글 Play 설정 > 정기결제에서 처리합니다. 해지해도 이미 결제한 이용 기간이 끝날 때까지는 계속 쓸 수 있습니다.\n4. 운영자는 구독 확인을 위해 구글에서 받은 구매 토큰과 이용 기간만 보관하며 카드 등 결제 정보는 받지 않습니다. 같은 구글 계정으로 다른 기기에서 '구매 복원'을 할 수 있습니다.\n5. 청약철회와 환불은 「전자상거래 등에서의 소비자보호에 관한 법률」과 구글 Play 의 환불 정책에 따릅니다.\n\n## 제4조 (이용 자격과 동의)\n1. 만 14세 미만 가족구성원의 위치를 보는 보호자는 그 가족구성원의 법정대리인(친권자·후견인)이어야 합니다. 가족구성원 위치를 보기 전에 앱에서 \"(만 14세 미만이면) 법정대리인이며 가족구성원은 만 13세 이상이고, 가족구성원에게 알렸다\"는 사항을 확인하며, 확인한 시각이 기록됩니다. 사실과 다르면 이용이 제한되고 그 책임은 보호자에게 있습니다.\n2. 가족구성원 앱을 처음 켤 때 **보호자의 동의와 가족구성원 본인의 동의를 모두** 받습니다. 둘 중 하나라도 없으면 위치 공유는 시작되지 않습니다.\n3. 서비스는 **만 13세 이상**의 가족구성원만 이용할 수 있습니다. 만 12세 이하에 대해서는 제공하지 않습니다.\n4. 동의는 설정에서 언제든지 철회할 수 있습니다. 일부(예: 제3자 제공)만 철회할 수도 있습니다.\n\n## 제5조 (개인위치정보의 수집·이용·제공)\n1. 수집 방법: 가족구성원 휴대폰의 위치 센서(GPS 등)로 앱이 직접 측정합니다.\n2. 이용 목적: 연결된 보호자에게 가족구성원 위치를 보여 주고 안전 알림을 보내기 위해서입니다. 다른 목적으로 쓰지 않습니다.\n3. 제공: 가족구성원이 연결한 보호자에게만 제공합니다. 제공할 때마다 가족구성원 앱의 맨 위 줄과 알림으로 \"부모님이 지금 내 위치를 보고 있어요\"를 알립니다.\n4. 보유: 개인정보 처리방침에 적은 기간이 지나면 지웁니다.\n5. 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 법령에 따라 약 200일 보관합니다.\n\n## 제6조 (보호자의 의무)\n1. 가족구성원의 안전을 위한 목적으로만 서비스를 사용하고, 가족구성원이 아닌 사람(배우자·연인·직장 동료 등)의 위치를 몰래 확인하는 데 쓰지 않습니다.\n2. 가족구성원의 나이와 성숙도에 맞게 위치 확인의 이유와 방식을 가족구성원과 이야기합니다.\n3. 얻은 위치정보를 제3자에게 공개·전달하지 않습니다.\n\n## 제7조 (운영자의 의무)\n1. 개인위치정보를 목적 밖에 쓰거나 동의 없이 제3자에게 제공하지 않습니다.\n2. 개인위치정보를 안전하게 지키기 위해 기술적·관리적 조치를 합니다.\n3. 개인위치정보 관련 불만·요청은 {{OP_CONTACT}}에서 받고 신속히 처리합니다.\n\n## 제8조 (서비스의 한계)\n1. 위치는 GPS·네트워크 상태에 따라 오차가 있거나 늦을 수 있습니다.\n2. 서비스는 안전을 돕는 보조 수단이며, 사고·실종 등 긴급 상황에서는 **112·119에 먼저 신고**해야 합니다.\n3. 휴대폰 꺼짐·절전·권한 거부·통신 불량으로 위치가 오지 않을 수 있습니다.\n\n## 제9조 (서비스 중단·종료)\n운영자는 점검·장애·사업 사정으로 서비스를 중단할 수 있으며, 미리 알립니다. 종료할 때는 30일 전에 알리고 자료를 지웁니다.\n\n## 제10조 (연결 해제와 탈퇴)\n보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치 관련 자료가 즉시 삭제됩니다.\n\n## 제11조 (손해배상·면책)\n운영자의 고의·과실로 이용자에게 손해가 생기면 법령에 따라 배상합니다. 천재지변·통신사 장애 등 운영자가 통제할 수 없는 사유는 책임이 제한됩니다.\n\n## 제12조 (분쟁 해결)\n위치정보와 관련한 분쟁은 방송미디어통신위원회 또는 개인정보분쟁조정위원회에 조정을 신청할 수 있습니다. 관할 법원은 민사소송법에 따릅니다.\n\n## 부칙\n이 약관은 {{LEGAL_DATE}}부터 시행합니다.\n"};
+const LEGAL_DOCS = {"privacy": "# 길동무 패밀리 개인정보 처리방침\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n{{OP_NAME}}(이하 \"운영자\")는 「개인정보 보호법」 제30조와 「위치정보의 보호 및 이용 등에 관한 법률」(이하 \"위치정보법\")에 따라, \"길동무 패밀리\"(가족구성원용 앱)와 \"길동무\"(부모용 앱)의 가족 기능(이하 \"서비스\")을 이용하는 분의 개인정보와 개인위치정보를 어떻게 처리하는지 알려 드립니다.\n\n## 1. 서비스가 하는 일\n부모(보호자)가 연결한 가족구성원의 휴대폰 위치를 부모에게 보여 주고, 도착·출발·낯선 곳·날씨·배터리 같은 안전 알림과 가족 대화·미션 기능을 제공합니다.\n\n## 2. 처리하는 개인정보와 개인위치정보\n\n| 구분 | 항목 | 처리 목적 | 보유 기간 |\n|---|---|---|---|\n| 가족구성원 위치 | 현재 위치(위도·경도·정확도·시각), 이동 방향 | 부모에게 현재 위치 표시 | 새 위치로 바뀔 때까지(연결을 끊으면 즉시 삭제) |\n| 가족구성원 위치 기록 | 지난 위치 점 | 지난 길 표시, 낯선 곳 판단 | **3일** |\n| 지난 길 | 출발~도착 경로 | 지난 경로 보기 | **7일 · 최대 10개** |\n| 머문 곳 | 30분 넘게 머문 위치 | 낯선 곳 알림 판단 | **30일 · 최대 200개** |\n| 이벤트 | 도착·출발·알림 기록 | 부모에게 알림 기록 표시 | **3일 · 최대 150개** |\n| 동네 이름 | 가족구성원 기기가 위치로 알아낸 시·동 이름 | 부모 화면에 동네 표시 | 위치와 함께(새 위치로 바뀔 때까지) |\n| 기기 상태 | 배터리 잔량·충전 여부 | 배터리 부족 알림 | 최신 값만 보관 |\n| 위치 권한 상태 | 휴대폰의 위치 권한·위치 기능이 켜져 있는지(꺼짐 · 대략적인 위치만 · 앱 사용 중에만) | 위치가 오지 않는 까닭을 보호자에게 안내 | 최신 값만 보관(연결을 끊으면 즉시 삭제) |\n| 의견 | '의견 보내기'에 적은 글, 앱 버전, 보낸 시각(기기 번호는 저장하지 않음. 하루에 보낸 수를 세려고 날마다 바뀌는 되돌릴 수 없는 표시만 둠) | 문의 확인, 서비스 개선 | **1년** |\n| 긴급 호출·데리러 와줘 | 가족구성원이 누른 종류, 누른 시각, 그때의 위치와 가까운 장소 이름 | 보호자에게 알림 | **7일** |\n| 장소 등록 | 부모가 등록한 장소 이름·위치·시각 | 도착·출발 알림 | 부모가 삭제하거나 연결을 끊을 때까지 |\n| 대화 | 가족 대화 글 | 가족 소통 | **7일 · 최대 300개** |\n| 미션·응원문구 | 미션, 응원문구 | 가족 소통 | 최대 100개(미션) · 연결을 끊을 때까지 |\n| 법정대리인 확인 | 보호자 기기 번호, 확인한 시각·버전(\"만 14세 미만이면 법정대리인이며, 가족구성원은 만 13세 이상\" 선언) | 가족구성원 위치를 보기 전 법정대리인 확인 | 보호자 기기가 삭제될 때까지 |\n| 동의 기록 | 가족구성원 기기 번호, 동의 버전·시각 | 보호자·가족구성원 동의 증빙 | 약 400일 |\n| 위치 이용·제공 사실 | 시각, 가족구성원 기기 번호, 보호자 기기 번호, 종류(화면 보기 · 알림). **좌표는 포함하지 않음** | 위치정보법 제16조 의무 이행 | **약 200일(6개월 이상)** — 연결을 끊어도 이 기간은 보관 |\n| 구독 정보 | 구글 Play 구매 토큰, 구독 상태, 이용 기간이 끝나는 시각, 보호자 기기 번호 | 유료 기능(가족구성원 실시간 위치 보기) 이용 자격 확인 | 구독이 끝난 뒤 약 13개월(분쟁·문의 대응) 후 삭제 |\n| 이용 통계 | 날짜별 가입·연결·확인·호출·구독 **횟수**(누가 했는지는 남기지 않음) | 서비스 개선과 운영 | 개인을 식별할 수 없는 통계로 보관 |\n| 기기 식별 | 서비스가 만든 임의의 기기 번호·비밀키, 푸시 알림 토큰 | 기기 연결·알림 전송 | 연결을 끊을 때까지 |\n| 부모가 입력한 주소 | 장소 등록 때 검색한 주소·장소 이름 | 지도 위치 찾기 | 등록 작업 중에만 임시 보관(등록·취소 시 삭제, 쓰다 만 것은 1일 뒤 삭제) |\n\n- 이름, 전화번호, 이메일, 사진 같은 직접 식별정보는 **수집하지 않습니다**. (별명은 보호자가 정하는 이름입니다.)\n- 광고 식별자는 사용하지 않으며, 광고·분석 SDK를 넣지 않습니다.\n\n- **만 13세 이상**만 이용할 수 있습니다. 만 14세 미만 가족구성원은 법정대리인(보호자)의 동의가 필요하며, 가족구성원 위치를 보기 전에 앱에서 이를 확인합니다. 확인 전에는 위치·알림이 보호자에게 제공되지 않습니다.\n\n## 3. 위치를 보내는 주기\n- 평소: 멈춰 있으면 약 5분마다 보냅니다. 움직이는 동안에는 실제로 지나간 길을 보여 주기 위해 약 5초마다 위치를 기록해 약 1분마다 모아 보내며, 통신이 안 되면 휴대폰에 최대 24시간 두었다가 다시 연결될 때 보냅니다(위치 공유를 끄거나 연결을 끊으면 휴대폰에 남은 기록도 지웁니다). 오래 가만히 있고 등록한 장소·약속과 멀리 떨어져 있으면 배터리를 아끼기 위해 약 8분마다 보낼 수 있습니다.\n- **긴급 호출·데리러 와줘**를 누른 뒤 30분 동안은 보호자가 지도를 보지 않아도 빠른 주기(2.5~15초)로 보냅니다.\n- **보호자가 지도를 보고 있는 동안**: 2.5~15초마다 보내 실시간처럼 보여 줍니다(보호자가 화면을 닫으면 곧 평소로 돌아갑니다). 이때 가족구성원 앱의 맨 위 줄과 알림에 \"부모님이 지금 내 위치를 보고 있어요\"가 표시됩니다.\n\n## 4. 개인정보를 제3자에게 제공하는 경우\n- 가족구성원의 위치는 **연결된 보호자에게만** 제공됩니다. 그 밖의 제3자에게 제공하지 않습니다. (법령에 따른 요청이 있는 경우는 제외)\n\n## 5. 처리 위탁 및 국외 이전\n서비스 운영을 위해 아래 사업자의 서비스를 사용합니다. 아래 사업자의 서버는 국외에 있을 수 있습니다.\n\n| 수탁자 | 위탁 업무 | 이전되는 항목 | 비고 |\n|---|---|---|---|\n| Cloudflare, Inc. | 서버 운영, 데이터베이스 보관 | 2항의 서버 보관 항목 전체 | 국외 처리 가능 |\n| Google LLC (Firebase Cloud Messaging) | 푸시 알림 전송 | 푸시 토큰, 알림 문구 | 국외 처리 가능 |\n| Google LLC (Google Play 결제 · Play Developer API) | 유료 구독 결제 처리, 구독 확인 | 구매 토큰(운영자 서버가 구글에 확인) | 카드 등 결제 정보는 구글이 처리하며 운영자는 받지 않습니다. 국외 처리 가능 |\n| Open-Meteo | 날씨·대기질 조회 | 대략의 위치(좌표, 소수 2자리 · 약 1km 단위) | 개인 식별 정보 없음 |\n| OpenFreeMap / OpenStreetMap | 지도 이미지 | 보고 있는 지도 범위 | 개인 식별 정보 없음 |\n| Kakao (로컬 API, 운영자 서버 경유) | 주소·장소 검색 | 검색어 | 보호자가 장소 등록 때 검색한 때만. 같은 검색을 빠르게 하려고 운영자 서버가 검색어와 결과를 최대 90일 임시 저장할 수 있으며, 이용자 식별 정보는 함께 저장하지 않습니다 |\n| 기기 운영체제(안드로이드 위치 변환 기능) | 가족구성원 기기가 위치로 동네 이름을 알아내는 기능 | 기기 안에서 처리되며, 기기 제조사·구글 서비스로 위치가 전달될 수 있습니다 | 운영자 서버를 거치지 않음 |\n\n## 6. 보호자와 가족구성원의 권리\n- 보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치·경로·머문 곳·장소·대화·미션·알림 기록이 **즉시 삭제**됩니다(법정 보관 대상인 6항의 이용·제공 사실 자료는 제외).\n- 가족구성원은 가족구성원 앱 설정에서 위치 공유를 끄거나 동의를 철회할 수 있습니다.\n- 만 14세 미만 가족구성원의 개인정보는 법정대리인(보호자)의 동의를 받아 처리하며, 서비스는 가족구성원 본인의 동의도 함께 받습니다.\n- 열람·정정·삭제·처리정지 요청은 아래 연락처로 하실 수 있습니다. 10일 안에 답변드립니다.\n- 개인위치정보의 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 위치정보법 제16조에 따라 약 200일 보관합니다. 연결을 끊거나 삭제를 요청하셔도 이 자료는 법정 기간 동안 남습니다.\n\n## 7. 파기\n보유 기간이 지나거나 목적을 이룬 개인정보는 지체 없이 삭제합니다. 서버는 10분마다 기간이 지난 기록을 지웁니다. 삭제된 정보는 복구하지 않습니다.\n\n## 8. 안전성 확보 조치\n- 기기와 서버 사이의 통신은 암호화(HTTPS)합니다.\n- 기기별 비밀키로 요청을 확인하고, 연결된 보호자만 해당 가족구성원의 정보를 볼 수 있습니다.\n- 기록은 위 기간이 지나면 자동으로 지웁니다.\n\n## 9. 개인정보 보호책임자 및 문의\n- 책임자: {{OP_MGR}}\n- 연락처: {{OP_CONTACT}}\n- 침해 신고·상담: 개인정보침해신고센터 (privacy.kisa.or.kr, 118), 개인정보분쟁조정위원회 (kopico.go.kr, 1833-6972)\n\n## 10. 변경\n이 방침이 바뀌면 시행 7일 전에 앱과 {{LEGAL_URL}}에 알립니다. 수집 항목이나 위치 보고 방식이 달라지는 중요한 변경은 보호자와 가족구성원의 동의를 다시 받습니다.\n", "terms": "# 길동무 패밀리 위치기반서비스 이용약관\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n## 제1조 (목적)\n이 약관은 {{OP_NAME}}가 제공하는 길동무 패밀리 서비스(이하 \"서비스\")의 이용과 관련해 운영자와 이용자(보호자·가족구성원)의 권리와 의무를 정합니다.\n\n## 제2조 (용어)\n1. \"보호자\": 가족구성원을 보호할 법적 권한이 있는 사람으로, 가족구성원 휴대폰과 연결한 사람.\n2. \"가족구성원\": 길동무 패밀리 앱을 쓰며 위치를 알리는 사람.\n3. \"개인위치정보\": 가족구성원의 위치(위도·경도·시각)에 관한 정보.\n4. \"위치기반서비스\": 개인위치정보를 이용해 제공하는 이 서비스의 기능 일체.\n\n## 제3조 (서비스 내용)\n1. 가족구성원의 현재 위치와 지난 길 보기\n2. 장소 등록과 도착·출발·낯선 곳·날씨·배터리 알림, 긴급 호출·데리러 와줘\n3. 가족 대화, 미션, 응원문구\n\n## 제3조의2 (유료 구독)\n1. 가족구성원 앱, 긴급 호출·데리러 와줘 알림은 구독과 관계없이 무료입니다. 보호자 앱에서 가족구성원의 실시간 위치를 보는 기능은 유료 구독이 필요할 수 있습니다. 유료로 바뀌는 시점은 앱과 이 약관으로 미리 알립니다.\n2. 요금은 월 2,900원(부가가치세 포함)이며, 한 달 단위로 결제되는 정기결제입니다(연 단위 요금제는 없습니다). 처음 구독하면 14일 무료 체험이 주어질 수 있으며, **체험 기간이 끝나기 전에 해지하지 않으면 월 2,900원이 자동으로 결제되고 이후 매달 갱신됩니다.**\n3. 결제·해지·환불은 구글 Play 의 정기결제 정책과 구글 Play 설정 > 정기결제에서 처리합니다. 해지해도 이미 결제한 이용 기간이 끝날 때까지는 계속 쓸 수 있습니다.\n4. 운영자는 구독 확인을 위해 구글에서 받은 구매 토큰과 이용 기간만 보관하며 카드 등 결제 정보는 받지 않습니다. 같은 구글 계정으로 다른 기기에서 '구매 복원'을 할 수 있습니다.\n5. 청약철회와 환불은 「전자상거래 등에서의 소비자보호에 관한 법률」과 구글 Play 의 환불 정책에 따릅니다.\n\n## 제4조 (이용 자격과 동의)\n1. 만 14세 미만 가족구성원의 위치를 보는 보호자는 그 가족구성원의 법정대리인(친권자·후견인)이어야 합니다. 가족구성원 위치를 보기 전에 앱에서 \"(만 14세 미만이면) 법정대리인이며 가족구성원은 만 13세 이상이고, 가족구성원에게 알렸다\"는 사항을 확인하며, 확인한 시각이 기록됩니다. 사실과 다르면 이용이 제한되고 그 책임은 보호자에게 있습니다.\n2. 가족구성원 앱을 처음 켤 때 **보호자의 동의와 가족구성원 본인의 동의를 모두** 받습니다. 둘 중 하나라도 없으면 위치 공유는 시작되지 않습니다.\n3. 서비스는 **만 13세 이상**의 가족구성원만 이용할 수 있습니다. 만 12세 이하에 대해서는 제공하지 않습니다.\n4. 동의는 설정에서 언제든지 철회할 수 있습니다. 일부(예: 제3자 제공)만 철회할 수도 있습니다.\n\n## 제5조 (개인위치정보의 수집·이용·제공)\n1. 수집 방법: 가족구성원 휴대폰의 위치 센서(GPS 등)로 앱이 직접 측정합니다.\n2. 이용 목적: 연결된 보호자에게 가족구성원 위치를 보여 주고 안전 알림을 보내기 위해서입니다. 다른 목적으로 쓰지 않습니다.\n3. 제공: 가족구성원이 연결한 보호자에게만 제공합니다. 제공할 때마다 가족구성원 앱의 맨 위 줄과 알림으로 \"부모님이 지금 내 위치를 보고 있어요\"를 알립니다.\n4. 보유: 개인정보 처리방침에 적은 기간이 지나면 지웁니다.\n5. 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 법령에 따라 약 200일 보관합니다.\n\n## 제6조 (보호자의 의무)\n1. 가족구성원의 안전을 위한 목적으로만 서비스를 사용하고, 가족구성원이 아닌 사람(배우자·연인·직장 동료 등)의 위치를 몰래 확인하는 데 쓰지 않습니다.\n2. 가족구성원의 나이와 성숙도에 맞게 위치 확인의 이유와 방식을 가족구성원과 이야기합니다.\n3. 얻은 위치정보를 제3자에게 공개·전달하지 않습니다.\n\n## 제7조 (운영자의 의무)\n1. 개인위치정보를 목적 밖에 쓰거나 동의 없이 제3자에게 제공하지 않습니다.\n2. 개인위치정보를 안전하게 지키기 위해 기술적·관리적 조치를 합니다.\n3. 개인위치정보 관련 불만·요청은 {{OP_CONTACT}}에서 받고 신속히 처리합니다.\n\n## 제8조 (서비스의 한계)\n1. 위치는 GPS·네트워크 상태에 따라 오차가 있거나 늦을 수 있습니다.\n2. 서비스는 안전을 돕는 보조 수단이며, 사고·실종 등 긴급 상황에서는 **112·119에 먼저 신고**해야 합니다.\n3. 휴대폰 꺼짐·절전·권한 거부·통신 불량으로 위치가 오지 않을 수 있습니다.\n\n## 제9조 (서비스 중단·종료)\n운영자는 점검·장애·사업 사정으로 서비스를 중단할 수 있으며, 미리 알립니다. 종료할 때는 30일 전에 알리고 자료를 지웁니다.\n\n## 제10조 (연결 해제와 탈퇴)\n보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치 관련 자료가 즉시 삭제됩니다.\n\n## 제11조 (손해배상·면책)\n운영자의 고의·과실로 이용자에게 손해가 생기면 법령에 따라 배상합니다. 천재지변·통신사 장애 등 운영자가 통제할 수 없는 사유는 책임이 제한됩니다.\n\n## 제12조 (분쟁 해결)\n위치정보와 관련한 분쟁은 방송미디어통신위원회 또는 개인정보분쟁조정위원회에 조정을 신청할 수 있습니다. 관할 법원은 민사소송법에 따릅니다.\n\n## 부칙\n이 약관은 {{LEGAL_DATE}}부터 시행합니다.\n"};
 // LEGAL-END
 const escH = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const inlineMd = (t) => escH(t).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -2119,6 +2143,29 @@ async function handle(req, env, url) {
       }
       return J({ ok: true });
     }
+    if (p === '/c/perm' && m === 'POST') {        // s588: 가족구성원 폰의 위치 권한 상태 — 위치가 안 오는 까닭을 가족 화면에 그대로 보여 준다
+      const why = typeof body.s === 'string' && LOC_WHY[body.s] ? body.s : '';
+      await DB.prepare('INSERT OR IGNORE INTO cst(cid) VALUES(?)').bind(cid).run();
+      const was = ((await DB.prepare('SELECT why FROM cst WHERE cid=?').bind(cid).first()) || { why: '' }).why || '';
+      if (was === why) return J({ ok: true });
+      await DB.prepare('UPDATE cst SET why=?,whyt=? WHERE cid=?').bind(why, now, cid).run();
+      if ((await linkedCount(DB, cid)) > 0) {
+        await bump(DB, cid);
+        const cut0 = (x) => x === 'no' || x === 'gps' || x === 'crs';
+        if (cut0(why) && !cut0(was)) later(notifyParents(env, DB, cid, (nm) => ({ k: 'share', title: '길동무', body: (nm || '가족구성원') + ' ' + LOC_WHY[why] + '. 켤 때까지 위치가 오지 않아요', tag: 'share' })));          // 위치가 아예 안 오게 된 때만 알린다
+      }
+      return J({ ok: true });
+    }
+    if (p === '/c/fb' && m === 'POST') {          // s588: 의견 보내기 — 글과 앱 버전만 남긴다(기기 번호는 남기지 않는다)
+      const x = typeof body.x === 'string' ? body.x.replace(/\r/g, '').replace(/[^\S\n]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, FB_MAX) : '';
+      if (!x) return bad('의견을 적어 주세요');
+      const h = (await sha('fb:' + kstParts(now).ds + ':' + cid)).slice(0, 16);          // 날마다 바뀌는 표시 — 하루에 몇 번 보냈는지만 센다
+      const n = ((await DB.prepare('SELECT COUNT(*) n FROM fb WHERE h=?').bind(h).first()) || { n: 0 }).n;
+      if (n >= FB_DAY) return bad('오늘은 의견을 많이 보냈어요. 내일 다시 보내 주세요', 429);
+      const dup = await DB.prepare('SELECT id FROM fb WHERE h=? AND x=? LIMIT 1').bind(h, x).first();
+      if (!dup) await DB.prepare('INSERT INTO fb(t,h,av,x) VALUES(?,?,?,?)').bind(now, h, String(body.av || '').replace(/[^0-9A-Za-z._-]/g, '').slice(0, 24), x).run();
+      return J({ ok: true });
+    }
     if (p === '/c/unlink' && m === 'POST') {      // 가족구성원이 연결을 끊는다 — p(가족 표시 키)가 오면 그 가족 한 명만, 없으면 모두. 남은 연결이 없으면 가족 기록을 모두 지운다(s542)
       const ps = (await DB.prepare("SELECT d.id id,d.ft ft FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=?").bind(cid).all()).results || [];
       if (body.p !== undefined && (typeof body.p !== 'string' || !body.p)) return bad('잘못된 요청이에요');          // s543: 한 명만 끊으려던 요청이 형식이 틀려 모두 끊기로 바뀌지 않게
@@ -2157,9 +2204,11 @@ async function handle(req, env, url) {
       await prune(DB, cid, now);
       let notice = '', changed = true;
       if (v === 'chat.send' && arg) {
-        await DB.prepare('INSERT INTO chat(cid,f,x,t) VALUES(?,?,?,?)').bind(cid, 'c', arg, now).run();
+        const ra = Number.isFinite(body.ra) && body.ra >= 0 ? Math.min(body.ra, CHAT_KEEP) : -1;          // s588: 다시 보내기(처음 보낸 지 ra ms) — 답만 못 받고 이미 들어온 글이면 또 넣지 않는다
+        const had = ra < 0 ? null : await DB.prepare("SELECT id FROM chat WHERE cid=? AND f='c' AND x=? AND t>=? LIMIT 1").bind(cid, arg, now - ra - 5000).first();
+        if (!had) await DB.prepare('INSERT INTO chat(cid,f,x,t) VALUES(?,?,?,?)').bind(cid, 'c', arg, now).run();
         await markRd(DB, cid, 'c');
-        later(notifyParents(env, DB, cid, (nm) => ({ k: 'chat', title: nm || '길동무 패밀리', body: cut(arg, 80), tag: 'chat' })));
+        if (!had) later(notifyParents(env, DB, cid, (nm) => ({ k: 'chat', title: nm || '길동무 패밀리', body: cut(arg, 80), tag: 'chat' })));
       } else if (v === 'quest.send' && arg) {        // 부모님 미션 보내기: 길동무포인트 SEND_COST 가 있어야 한다(아직 대기 중인 것의 몫은 미리 빼 둔다)
         const have = await starsOf(DB, cid);
         const waiting = (await DB.prepare("SELECT COUNT(*) n FROM quests WHERE cid=? AND k='p' AND s=?").bind(cid, QS_WAIT).first())?.n || 0;

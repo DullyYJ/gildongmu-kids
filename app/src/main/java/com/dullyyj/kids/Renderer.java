@@ -560,6 +560,7 @@ if ("chips".equals(t)) return chips(b);
         if ("msg".equals(t)) return msg(b);
         if ("input".equals(t)) return input(b);
         if ("pw".equals(t)) return pwBlock(b);
+        if ("memo".equals(t)) return memo(b);
         if ("qr".equals(t)) return qrBlock(b);
         if ("gap".equals(t)) {
             View v = new View(ctx);
@@ -881,6 +882,20 @@ lp2.height = Math.max(1, bt - t - 2 * inset);
         bp.gravity = side;
         r.addView(t, bp);
         String time = b.optString("time");
+        if (!b.optString("fail").isEmpty()) {                                  // s588: 못 보낸 내 글 — 시각 자리에 '못 보냄 · 다시 보내기 · 지우기'
+            LinearLayout f = new LinearLayout(ctx);
+            f.setOrientation(LinearLayout.HORIZONTAL);
+            f.setGravity(Gravity.CENTER_VERTICAL);
+            f.addView(Ui.text(ctx, time + " · " + b.optString("fail"), 10.5f, Pal.c(Pal.ORANGE), true));
+            f.addView(small(b.optString("again"), b.optString("act"), true));
+            f.addView(small(b.optString("del"), b.optString("act2"), false));
+            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fp.gravity = side;
+            fp.topMargin = Ui.dpi(ctx, 3);
+            r.addView(f, fp);
+            r.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8));
+            return r;
+        }
         String un = b.optString("un");
         TextView tm = Ui.text(ctx, time, 9.5f, Pal.c(Pal.SUB), false);
         if (!un.isEmpty() && !"0".equals(un)) {                                // 아직 안 읽은 사람 수: 시각 앞에 노란 숫자(카톡처럼 — 몇 명인지는 엔진이 센다)
@@ -894,6 +909,59 @@ lp2.height = Math.max(1, bt - t - 2 * inset);
         tp.topMargin = Ui.dpi(ctx, 2);
         r.addView(tm, tp);
         r.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8));
+        return r;
+    }
+
+    /** 글 옆에 붙는 작은 단추(손가락으로 누를 만큼 여백을 둔다). */
+    private TextView small(String label, final String act, boolean main) {
+        TextView v = Ui.text(ctx, label, 11.5f, main ? Pal.c(Pal.TEXT) : Pal.c(Pal.SUB), true);
+        v.setPadding(Ui.dpi(ctx, 11), Ui.dpi(ctx, 7), Ui.dpi(ctx, 11), Ui.dpi(ctx, 7));
+        v.setBackground(Ui.box(ctx, Pal.c(Pal.CARD2), 14, Pal.c(Pal.BORDER)));
+        v.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View w) {
+                cb.call(act, "");
+            }
+        });
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.leftMargin = Ui.dpi(ctx, 6);
+        v.setLayoutParams(p);
+        return v;
+    }
+
+    /** 여러 줄을 적는 칸 + 아래 보내기 단추(의견 보내기). 못 보냈을 때 쓰던 글은 엔진이 val 로 다시 준다. */
+    private View memo(JSONObject b) {
+        LinearLayout r = new LinearLayout(ctx);
+        r.setOrientation(LinearLayout.VERTICAL);
+        final EditText et = new EditText(ctx);
+        et.setHint(b.optString("hint"));
+        et.setHintTextColor(Pal.c(Pal.SUB));
+        et.setTextColor(Pal.c(Pal.TEXT));
+        et.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13.5f);
+        et.setTypeface(Ui.face(ctx, false));
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        et.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(Math.max(1, b.optInt("max", 1000))) });
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setMinLines(4);
+        et.setMaxLines(8);
+        int pad = Ui.dpi(ctx, 12);
+        et.setPadding(pad, pad, pad, pad);
+        et.setBackground(Ui.box(ctx, Pal.c(Pal.CARD), 16, Pal.c(Pal.BORDER)));
+        et.setText(b.optString("val"));
+        r.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView send = pill(b.optString("btn", "보내기"), true);
+        final String act = b.optString("act");
+        send.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String s = et.getText().toString().trim();
+                if (!s.isEmpty()) cb.call(act, s);
+            }
+        });
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sl.topMargin = Ui.dpi(ctx, 8);
+        r.addView(send, sl);
+        r.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10));
         return r;
     }
 

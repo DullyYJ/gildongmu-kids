@@ -13,7 +13,7 @@ import android.widget.Toast;
 /**
  * 가족구성원이 부모님께 알리는 세 가지 — 긴급 호출 · 안전하게 도착했어요 · 데리러 와 주세요(s399).
  *
- * 버튼은 아직 화면에 달지 않았다(자리는 YJ 가 정한다). 버튼의 눌림에서 아래 셋 중 하나만 부르면 된다(주 스레드에서):
+ * 홈의 놀기 박스 아래 단추(안전 도착 · 데리러 와줘 · s588 긴급 호출)와 홈 10초 꾹 누르기가 아래를 부른다(주 스레드에서):
  *   Calls.sos(activity)      — 10초 세기(취소 · 119 단추) → 부모님 두 분께 알림 + 위치 → 부모님이 확인하면 이 화면에 글이 바뀐다
  *   Calls.arrived(activity)  — 눌러서 바로 "안전하게 도착했어요" (2분 안에 또 눌러도 알림은 한 번)
  *   Calls.pickup(activity)   — 한 번 물어보고 "데리러 와 주세요" → 부모님이 "지금 가요" 하면 이 화면에 글이 바뀐다
@@ -80,6 +80,14 @@ public final class Calls {
     /** sec 초를 세고 보낸다(홈 화면을 10초 눌러 부를 때는 이미 오래 꾹 눌렀으니 5초만 센다). */
     public static void sos(final Activity a, final int sec) {
         if (burst() || !ready(a)) return;
+        if (sosJob != null) {                                                   // 이미 보내는 중이다 — 창만 다시 보여 준다
+            sosShow(a);
+            return;
+        }
+        if (!linkedOk()) {                                                      // 받을 가족이 없는데 세기부터 하면 '알려졌다' 고 믿는다 — 바로 119 를 알려 준다
+            noParent(a);
+            return;
+        }
         final int[] left = {sec};
         final boolean[] stop = {false};
         final Pop.Win d = Pop.show(a, "긴급 호출", sec + "초 뒤에 가족에게 알려요", false,
@@ -119,23 +127,121 @@ public final class Calls {
         MAIN.postDelayed(tick[0], 1000L);
     }
 
+    // s588: 보내는 동안 아무 표시가 없었고, 한 번 못 보내면 그대로 끝이었다. 이제 '보내는 중' 을 보여 주고, 못 보내면 저절로 다시 보내며, 그래도 안 되면 119 · 문자를 권한다(뒤에서는 계속 다시 보낸다).
+    private static Object sosJob = null;             // 지금 보내는 중인 긴급 호출(없으면 null) — 취소하거나 보내면 바뀐다
+    private static Pop.Win sosWin = null;
+    private static int sosTries = 0;
+    private static long sosFrom = 0L;
+    private static boolean sosWarned = false;
+
+    private static boolean alive(Activity a) {
+        return a != null && !a.isFinishing() && !a.isDestroyed();
+    }
+
+    private static Pop.Btn btn119(final Activity a) {
+        return new Pop.Btn("119", Pop.ALERT, new Runnable() {
+            @Override
+            public void run() {
+                dial119(a);
+            }
+        });
+    }
+
+    /** 문자 앱에 글(지금 위치 링크 포함)을 채워 연다 — 받을 사람을 고르고 보내는 것은 사람이 한다. */
+    private static Pop.Btn btnSms(final Activity a) {
+        return new Pop.Btn("문자 보내기", Pop.PLAIN, new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    a.startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")).putExtra("sms_body", Core.engine.sosSms()));
+                } catch (Throwable ignored) {
+                    Toast.makeText(a, "문자 앱을 열 수 없어요. 119에 전화해 주세요", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+    }
+
     private static void sendSos(final Activity a) {
         buzz(a, 400L);
+        sosJob = new Object();
+        sosTries = 0;
+        sosWarned = false;
+        sosFrom = SystemClock.elapsedRealtime();
+        sosShow(a);
+        sosTry(a, sosJob);
+    }
+
+    private static void sosShow(final Activity a) {
+        if (sosWin != null) sosWin.dismiss();
+        sosWin = null;
+        if (!alive(a)) return;
+        Pop.Btn stop = new Pop.Btn("그만 보내기", Pop.PLAIN, new Runnable() {
+            @Override
+            public void run() {
+                sosJob = null;
+                sosWin = null;
+                Core.engine.callSend("sos", true, null);                      // 답만 못 받고 이미 갔을 수도 있다 — 취소도 함께 알린다
+                Toast.makeText(a, "긴급 호출을 멈췄어요", Toast.LENGTH_SHORT).show();
+            }
+        });
+        sosWin = sosWarned
+                ? Pop.show(a, "아직 보내지 못했어요", "인터넷이 불안정해요. 연결될 때까지 계속 다시 보낼게요.\n급하면 119에 전화하거나 가족에게 문자를 보내 주세요.", false, btn119(a), btnSms(a), stop)
+                : Pop.show(a, "긴급 호출", "가족에게 보내는 중이에요…", false, btn119(a), stop);
+    }
+
+    private static void sosTry(final Activity a, final Object job) {
         Core.engine.callSend("sos", false, new Engine.CallCb() {
             @Override
-            public void done(final boolean ok, final int linked, boolean dup) {
+            public void done(boolean ok, int linked, boolean dup) {
+            }
+
+            @Override
+            public void done(final boolean ok, final int linked, boolean dup, final int np) {
                 if (ok && linked != 0) LocReq.watch(a.getApplicationContext());       // s428: 긴급 호출이 나가면 위치 보고를 바로 촘촘하게(이후는 서버가 정한 주기 w)
                 MAIN.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (a.isFinishing() || a.isDestroyed()) return;
-                        if (!ok) failed(a, "sos", "보내지 못했어요. 연결을 확인하고 다시 보내거나 119에 전화해 주세요");
-                        else if (linked == 0) noParent(a);
-                        else status(a, "sos", "가족에게 알렸어요");
+                        if (sosJob != job) return;                                 // 그 사이 그만 보냈다
+                        if (ok) sosDone(a, linked, np);
+                        else sosMissed(a, job);
                     }
                 });
             }
         });
+    }
+
+    private static void sosDone(Activity a, int linked, int np) {
+        sosJob = null;
+        if (sosWin != null) sosWin.dismiss();
+        sosWin = null;
+        if (!alive(a)) return;
+        buzz(a, 200L);
+        if (linked == 0) noParent(a);
+        else if (np == 0) Pop.show(a, "가족 폰에 알림이 가지 않아요", noPush() + ". 119에 전화하거나 문자를 보내 주세요.", true, btn119(a), btnSms(a), new Pop.Btn("닫기", Pop.MAIN, null));
+        else status(a, "sos", "가족에게 알렸어요");
+    }
+
+    private static void sosMissed(final Activity a, final Object job) {
+        sosTries++;
+        long el = SystemClock.elapsedRealtime() - sosFrom;
+        if (SosRetry.over(el)) {
+            sosJob = null;
+            if (sosWin != null) sosWin.dismiss();
+            sosWin = null;
+            if (alive(a)) failed(a, "sos", "10분 동안 보내지 못했어요. 119에 전화하거나 가족에게 문자를 보내 주세요");
+            return;
+        }
+        if (!sosWarned && SosRetry.warn(sosTries, el)) {
+            sosWarned = true;
+            buzz(a, 400L);
+            sosShow(a);
+        } else if (!sosWarned && sosWin != null) sosWin.setMessage("보내지 못해서 다시 보내고 있어요… (" + (sosTries + 1) + "번째)");
+        MAIN.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (sosJob == job) sosTry(a, job);
+            }
+        }, SosRetry.waitMs(sosTries));
     }
 
     private static void noParent(final Activity a) {
@@ -160,12 +266,7 @@ public final class Calls {
         });
         Pop.Btn close = new Pop.Btn("닫기", Pop.PLAIN, null);
         if (sos) {
-            Pop.show(a, "긴급 호출", msg, true, new Pop.Btn("119", Pop.ALERT, new Runnable() {
-                @Override
-                public void run() {
-                    dial119(a);
-                }
-            }), close, again);
+            Pop.show(a, "긴급 호출", msg, true, btn119(a), btnSms(a), again, close);
         } else {
             Pop.show(a, "데리러 와 주세요", msg, true, close, again);
         }

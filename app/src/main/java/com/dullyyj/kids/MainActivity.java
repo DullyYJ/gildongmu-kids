@@ -205,6 +205,11 @@ public class MainActivity extends Activity {
         outerV = outer;
         setContentView(outer);
         registerBack();
+        try {
+            Engine.appVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " (" + getPackageManager().getPackageInfo(getPackageName(), 0).versionCode + ")";
+        } catch (Throwable t) {
+            Engine.appVer = "";
+        }
         Engine.sendFail = new Runnable() {
             @Override
             public void run() {
@@ -293,6 +298,7 @@ public class MainActivity extends Activity {
         }
         if (Core.engine.locOn() && hasLocPerm()) startLoc();
         quickFix();
+        permCheck();                                              // s588: 휴대폰 설정에서 권한을 바꾸고 돌아왔을 수 있다
     }
 
     @Override
@@ -405,7 +411,8 @@ public class MainActivity extends Activity {
         // 처음 켰을 때의 동의 창은 홈 화면 위로 올라온다(동의하면 내려간다)
         final String ns = cons ? en.noticeSheet() : "", pr = cons ? en.promptSheet() : "";
         final String mgs = cons ? en.mgSheet() : "";
-        final String sheet = cons ? (!mgs.isEmpty() ? mgs : !ns.isEmpty() ? ns : !pr.isEmpty() ? pr : en.dressSheet()) : en.consentSheet();
+        final String more = cons ? en.moreSheet() : "";                       // s588: 가족과 연결하기 · 의견 보내기
+        final String sheet = cons ? (!mgs.isEmpty() ? mgs : !more.isEmpty() ? more : !ns.isEmpty() ? ns : !pr.isEmpty() ? pr : en.dressSheet()) : en.consentSheet();
         final String pl = en.pill();
         if (!pl.equals(lastPill)) {
             lastPill = pl;
@@ -568,11 +575,12 @@ public class MainActivity extends Activity {
 
     /** 눌림은 그대로 엔진에 넘긴다. 결과로 나온 명령(위치 권한·시작·멈춤)만 여기서 한다. */
     private void act(final String v, final String arg) {
-        if ("kid.arr".equals(v) || "kid.pick".equals(v)) {                    // 놀기 박스 아래 호출 단추 — 확인 창 · 연타 방지 · 연결 확인은 Calls 가 한다
+        if ("kid.arr".equals(v) || "kid.pick".equals(v) || "kid.sos".equals(v)) {                    // 놀기 박스 아래 호출 단추 — 확인 창 · 연타 방지 · 연결 확인은 Calls 가 한다
             ui.post(new Runnable() {
                 @Override
                 public void run() {
-                    if ("kid.arr".equals(v)) Calls.arrivedAsk(MainActivity.this);
+                    if ("kid.sos".equals(v)) Calls.sos(MainActivity.this, 5);
+                    else if ("kid.arr".equals(v)) Calls.arrivedAsk(MainActivity.this);
                     else Calls.pickup(MainActivity.this);
                 }
             });
@@ -618,6 +626,25 @@ public class MainActivity extends Activity {
                     stopLoc();
                 }
             });
+        } else if ("perm.open".equals(cmd)) {
+            ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    permOpen();
+                }
+            });
+        } else if ("share".equals(cmd)) {
+            final String tx = opt(res, "text"), ti = opt(res, "title");
+            if (!tx.isEmpty()) ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, ti).putExtra(Intent.EXTRA_TEXT, tx), ti));
+                    } catch (Throwable t) {
+                        android.widget.Toast.makeText(MainActivity.this, "보낼 앱을 열 수 없어요. 비밀키를 직접 알려 주세요", android.widget.Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
         } else if ("open".equals(cmd)) {
             final String u = optUrl(res);
             if (u.startsWith(Kid.BASE + "/legal/")) {                 // 처리방침 · 이용약관 — 우리 서버 주소만 연다
@@ -636,8 +663,12 @@ public class MainActivity extends Activity {
     }
 
     private static String optUrl(String res) {
+        return opt(res, "url");
+    }
+
+    private static String opt(String res, String k) {
         try {
-            return new JSONObject(res).optString("url", "");
+            return new JSONObject(res).optString(k, "");
         } catch (Exception e) {
             return "";
         }
@@ -674,7 +705,7 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 29 && hasLocPerm() && !sp.getBoolean("bg", false)
                     && checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                 sp.edit().putBoolean("bg", true).apply();
-                requestPermissions(new String[] {Manifest.permission.ACCESS_BACKGROUND_LOCATION}, REQ_BG);
+                askAlways();
                 return;
             }
             android.os.PowerManager pm = (android.os.PowerManager) getSystemService(android.content.Context.POWER_SERVICE);
@@ -693,6 +724,55 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             // 권한 단계가 실패해도 앱은 계속 쓴다
         }
+    }
+
+    /** s588: '항상 허용' 은 왜 필요한지 먼저 말하고 묻는다 — 아무 말 없이 설정 화면이 떠서 대부분 그냥 닫았다. */
+    private void askAlways() {
+        Pop.show(this, "앱을 닫아도 가족이 볼 수 있게", "길동무 패밀리는 앱을 닫거나 쓰지 않을 때도 위치를 모아, 가족에게 내 위치와 집 · 학교 도착 알림을 보내요.\n\n다음 화면에서 '항상 허용'을 골라 주세요. 연결한 가족만 볼 수 있고, 설정에서 언제든 끌 수 있어요.", false,
+                new Pop.Btn("나중에", Pop.PLAIN, new Runnable() {
+                    @Override
+                    public void run() {
+                        setupNext();
+                    }
+                }),
+                new Pop.Btn("다음", Pop.MAIN, new Runnable() {
+                    @Override
+                    public void run() {
+                        requestPermissions(new String[] {Manifest.permission.ACCESS_BACKGROUND_LOCATION}, REQ_BG);
+                    }
+                }));
+    }
+
+    private void permCheck() {
+        eh.post(new Runnable() {
+            @Override
+            public void run() {
+                LocPerm.tell(MainActivity.this);
+            }
+        });
+    }
+
+    /** 홈 · 설정의 '설정 열기': 폰이 아직 물어볼 수 있으면 바로 묻고, 더는 못 물으면(두 번 거절) 휴대폰 설정 화면을 연다. */
+    private void permOpen() {
+        String p = LocPerm.state(this);
+        try {
+            if ("gps".equals(p)) {
+                startActivity(new Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+                return;
+            }
+            if ("no".equals(p) && shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                askPerms();
+                return;
+            }
+            if ("bg".equals(p) && Build.VERSION.SDK_INT >= 29 && shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
+                requestPermissions(new String[] {Manifest.permission.ACCESS_BACKGROUND_LOCATION}, REQ_BG);
+                return;
+            }
+            if (!p.isEmpty()) startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName())));
+        } catch (Throwable t) {
+            android.widget.Toast.makeText(this, "휴대폰 설정 › 애플리케이션 › 길동무 패밀리 › 권한에서 바꿔 주세요", android.widget.Toast.LENGTH_LONG).show();
+        }
+        permCheck();
     }
 
     private void askPerms() {
@@ -717,6 +797,7 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        permCheck();
         if (code == REQ_BG || code == REQ_PERM) {
             ui.postDelayed(new Runnable() {
                 @Override
@@ -729,8 +810,6 @@ public class MainActivity extends Activity {
         if (hasLocPerm()) {
             if (Core.engine.locOn()) startLoc();
             quickFix();
-        } else {
-            act("loc.denied", "");
         }
     }
 

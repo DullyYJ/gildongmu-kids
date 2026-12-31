@@ -35,6 +35,7 @@ final class LocReq {
     static void once(final Context c) {
         try {
             if (c == null || Core.engine == null || !Core.engine.locOn()) return;
+            LocPerm.tell(c);                                        // s588: 위치를 못 보내는 폰이면 까닭을 가족 화면에 보이게 알린다
             if (c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
             Core.engine.locAsk();                                  // 방금 잡은 위치가 있으면 곧바로 올리고, 없으면 다음 위치를 바로 올리게 표시
             try {

@@ -16,6 +16,7 @@ public class BootStart extends BroadcastReceiver {
         try {
             Core.init(c.getApplicationContext());
             if (!Core.engine.locOn()) return;
+            LocPerm.tell(c);
             boolean ok = c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                     && (Build.VERSION.SDK_INT < 29 || c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED);      // 앱이 뒤에 있을 때는 '항상 허용' 이어야 켤 수 있다
             if (ok) c.startForegroundService(new Intent(c, LocationService.class));
