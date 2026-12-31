@@ -395,6 +395,11 @@ final class Engine {
         if (locOn() && linked > 0) track.add(la, lo, acc, t);
     }
 
+    /** s589: 폰 시계가 by ms 만큼 바뀌었다. */
+    synchronized void trackShift(long by) {
+        track.shift(by);
+    }
+
     /** s587: 걷기 시작을 센서가 알렸다 — 촘촘히 잡기 시작한다. */
     synchronized void moveKick() {
         if (linked > 0) track.kick(System.currentTimeMillis());
@@ -403,6 +408,7 @@ final class Engine {
     /** s587: 모아서 받는 간격(ms) — 보는 중이면 바로, 약속 장소로 가는 중이면 10초, 그 밖에는 1분치를 한꺼번에 받아 배터리를 아낀다. */
     synchronized long locBatchMs() {
         if (watched() || !isMoving()) return 0L;
+        if (!track.sure()) return 15000L;                             // s589: 진짜 이동인지 보는 동안은 빨리 받아 빨리 정한다
         return tripId.isEmpty() ? SEND_MOVING_MS : 10000L;
     }
 
@@ -572,6 +578,11 @@ final class Engine {
         lng = lo;
         fixT = t;
         dirty = true;
+        final double[] hm = linked > 0 ? track.steady(la, lo, t) : null;      // s589: 가만히 있다가 한 번 튄 위치는 가족에게 보내지 않는다(다음 위치도 그쪽이면 보낸다). 긴급 호출이 쓰는 위치(lat · lng)는 잡힌 그대로
+        if (hm != null) {
+            la = hm[0];
+            lo = hm[1];
+        }
         if (locOn() && dongDue(t)) {                                // 앱이 꺼져 있어도(위치 서비스만 돌 때) 동네 이름을 새로 받은 뒤에 보낸다 — 옛 동네 이름이 가지 않게
             dongTryAt = t;
             final String url = dongUrl();
@@ -1801,29 +1812,75 @@ final class Engine {
             put(o, "bt", battPct);
             put(o, "ch", battChg ? 1 : 0);
         }
+        synchronized (locQ) {
+            if (locRun && System.currentTimeMillis() - locRunT < 90000L) {      // s589: 앞의 보고가 아직 가는 중이다 — 같은 길을 두 번 싣지 않게 끝난 뒤 가장 새 위치 하나만 보낸다
+                locNext = o;
+                return;
+            }
+            locRun = true;
+            locRunT = System.currentTimeMillis();
+        }
+        locGo(o);
+    }
+
+    private final Object locQ = new Object();
+    private boolean locRun = false;
+    private long locRunT = 0L;
+    private JSONObject locNext = null;
+
+    private void locGo(final JSONObject first) {
         Wire.EX.execute(new Runnable() {
             @Override
             public void run() {
-                if (ensureReg()) {
-                    sendConsent();
-                    java.util.List<Track.P> tr = track.take(System.currentTimeMillis());          // s587: 지난번 뒤로 지나간 길을 함께 보낸다(tv 1 = 길을 보내는 앱)
-                    put(o, "tv", 1);
-                    put(o, "tn", System.currentTimeMillis());
-                    if (!tr.isEmpty()) {
-                        try {
-                            o.put("tr", new JSONArray(Track.json(tr)));
-                        } catch (Exception e) {
-                            // 길을 못 실어도 위치는 보낸다
-                        }
+                JSONObject o = first;
+                while (o != null) {
+                    try {
+                        locPost(o);
+                    } catch (RuntimeException e) {
+                        // 다음 위치에서 다시
                     }
-                    String r = Kid.call("POST", "/c/loc", o.toString(), cid, csec);
-                    if (!tr.isEmpty() && r != null && r.contains("\"ok\":true")) track.sent(tr.get(tr.size() - 1).t);
-                    trackSave();
-                    watchFrom(r);
-                    remGot(null, r);
+                    synchronized (locQ) {
+                        o = locNext;
+                        locNext = null;
+                        if (o == null) locRun = false;
+                        else locRunT = System.currentTimeMillis();
+                    }
                 }
             }
         });
+    }
+
+    /** 위치 하나와 못 보낸 길을 보낸다. 끊겼던 동안 쌓인 길이 길면 남은 것이 없을 때까지 이어서 보낸다(s589: 전에는 보고 한 번에 300점씩이라 가만히 있으면 5분마다 조금씩 갔다). */
+    private void locPost(JSONObject o) {
+        if (!ensureReg()) {
+            trackSave();                                             // s589: 인터넷 없이 다시 켜진 폰 — 못 보내도 적어 두어 앱이 꺼져도 잃지 않는다
+            return;
+        }
+        sendConsent();
+        String r = null;
+        for (int i = 0; i < 12; i++) {
+            java.util.List<Track.P> tr = track.take(System.currentTimeMillis());          // s587: 지난번 뒤로 지나간 길을 함께 보낸다(tv 1 = 길을 보내는 앱)
+            long last = tr.isEmpty() ? 0L : tr.get(tr.size() - 1).t;
+            int left = tr.isEmpty() ? 0 : track.left(last);
+            put(o, "tv", 1);
+            put(o, "tn", System.currentTimeMillis());
+            put(o, "mr", left);                                       // 이 묶음 뒤에 남은 점 수 — 0 이면 다 보냈다
+            o.remove("tr");
+            if (!tr.isEmpty()) {
+                try {
+                    o.put("tr", new JSONArray(Track.json(tr)));
+                } catch (Exception e) {
+                    // 길을 못 실어도 위치는 보낸다
+                }
+            }
+            r = Kid.call("POST", "/c/loc", o.toString(), cid, csec);
+            boolean ok = r != null && r.contains("\"ok\":true");
+            if (ok && !tr.isEmpty()) track.sent(last);
+            if (!ok || left == 0) break;
+        }
+        trackSave();
+        watchFrom(r);
+        remGot(null, r);
     }
 
     private String questLocal() {

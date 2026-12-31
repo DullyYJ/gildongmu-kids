@@ -69,6 +69,7 @@ public class LocationService extends Service {
     }
 
     private boolean lastWatched = false;
+    private static long clockOff = 0L;                          // 시계 − 켜진 뒤 흐른 시간. 갑자기 달라지면 시계가 바뀐 것
 
     /** 상태 표시줄 알림 — 부모님이 보는 동안은 그렇다고 알려 준다. */
     private Notification note(boolean watched) {
@@ -119,7 +120,9 @@ public class LocationService extends Service {
                 } catch (Throwable ignored) {
                     // 배터리를 못 읽어도 위치는 보낸다
                 }
-                long now = System.currentTimeMillis(), el = android.os.SystemClock.elapsedRealtimeNanos();
+                long now = System.currentTimeMillis(), el = android.os.SystemClock.elapsedRealtimeNanos(), off = now - el / 1000000L;
+                if (clockOff != 0L && Math.abs(off - clockOff) > 5000L) Core.engine.trackShift(off - clockOff);      // s589: 폰 시계가 바뀌었다 — 들고 있는 길의 시각도 같이 옮긴다
+                clockOff = off;
                 for (Location q : r.getLocations())                        // s587: 모아서 받은 점을 모두 길에 넣는다(시각은 폰 시계 기준으로 맞춘다)
                     Core.engine.trackFix(q.getLatitude(), q.getLongitude(), q.hasAccuracy() ? q.getAccuracy() : 999f, now - Math.max(0L, (el - q.getElapsedRealtimeNanos()) / 1000000L));
                 Core.engine.lastFix(l.getLatitude(), l.getLongitude(), l.getAccuracy(), now);

@@ -12,7 +12,7 @@ const src = fs.readFileSync(file, 'utf8');
 const m = src.match(/\/\/ ── routes:begin[\s\S]*?\/\/ ── routes:end ──/);
 chk(!!m, '순수 계산 구간(routes:begin~end)이 있다');
 const consts = src.match(/const RT_KEEP[^\n]*\n/)[0];
-const P = new Function(consts + m[0] + '\nreturn { rtNext, rtThin, rtBuild, rtLen, RT_MIN_M, RT_DWELL_M, RT_DWELL_MS, RT_GAP_MS, RT_PTS };')();
+const P = new Function(consts + m[0] + '\nreturn { rtNext, rtThin, rtBuild, rtLen, RT_MIN_M, RT_DWELL_M, RT_DWELL_MS, RT_GAP_MS, RT_PTS, RT_KEEP };')();
 const hv = (a, b, c, d) => { const R = 6371000, p1 = a * Math.PI / 180, p2 = c * Math.PI / 180, dp = p2 - p1, dl = (d - b) * Math.PI / 180; const h = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
 const M = 1 / 111320;                               // 위도 1m
 const MIN = 60000;
@@ -83,6 +83,7 @@ const ctx = { waitUntil: () => {} };
 const CID = 'child000001', PID = 'parent00001', CS = 'c'.repeat(20), PS = 'p'.repeat(20);
 const req = async (method, path, who, body) => {
   const h = { 'content-type': 'application/json' };
+  h['x-ui'] = '2';
   if (who === 'c') { h['x-id'] = CID; h['x-sec'] = CS; } else if (who === 'p') { h['x-id'] = PID; h['x-sec'] = PS; }
   const r = await mod.fetch(new Request('https://k.test' + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined }), env, ctx);
   return r.json();
@@ -133,10 +134,12 @@ chk(rows('SELECT * FROM routes').length === 3, '돌아온 뒤 10분을 다시 �
 // 11번째부터는 오래된 것 삭제
 for (let i = 0; i < 11; i++) await trip(700 + i * 10);
 rt = rows('SELECT id,t0,t1 FROM routes ORDER BY id');
-chk(rt.length === 10, '길이 13개 쌓여도 10개만 남는다(' + rt.length + ')');
-chk(rt.every((r, i) => i === 0 || r.id > rt[i - 1].id), '남은 것은 가장 최근 10개(번호가 이어진다)');
+chk(rt.length === 14, 's589: 10개에서 잘리지 않고 7일치가 모두 남는다(' + rt.length + ')');
+chk(rt.every((r, i) => i === 0 || r.id > rt[i - 1].id), '번호가 이어진다');
 const maxId = rows('SELECT MAX(id) m FROM routes')[0].m;
-chk(rt[0].id === maxId - 9, '가장 오래된 것부터 지워졌다');
+{ const one = rows('SELECT * FROM routes ORDER BY id DESC LIMIT 1')[0]; for (let i = 0; i < 60; i++) DB._db.prepare('INSERT INTO routes(cid,t0,t1,m,sn,en,pts) VALUES(?,?,?,?,?,?,?)').run(CID, one.t0, one.t1, one.m, one.sn, one.en, one.pts); await trip(700);
+  const all = rows('SELECT id FROM routes ORDER BY id'); chk(all.length === P.RT_KEEP && all[0].id === rows('SELECT MAX(id) m FROM routes')[0].m - P.RT_KEEP + 1, '많아도 ' + P.RT_KEEP + '개까지 — 가장 오래된 것부터 지운다');
+  DB._db.prepare('DELETE FROM routes WHERE id NOT IN (SELECT id FROM routes ORDER BY id LIMIT 0) AND id<>(SELECT MAX(id) FROM routes)').run(); for (let i = 0; i < 9; i++) await trip(700 + i * 10); rt = rows('SELECT id,t0,t1 FROM routes ORDER BY id'); }
 chk(rows('SELECT COUNT(*) n FROM routes WHERE cid=?', 'other0000001')[0].n === 0, '가족구성원별로 센다(다른 가족구성원 몫은 건드리지 않는다)');
 
 // ── 화면 ──

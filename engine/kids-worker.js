@@ -89,11 +89,11 @@ const EV_KEEP = 3 * DAY, MAX_EV = 150;
 // 이동 이력(p-kids65): 가족구성원이 보낸 위치를 CRUMB_M(40m, 오차가 더 크면 오차) 넘게 움직였을 때마다 한 점씩 쌓아 3일 보관하고, 부모 가족 탭 지도에 지난 TRAIL_MS 의 경로(line)로 그린다.
 // 활동 줄 'mv'(이동 중 · 동네 · 거리)는 마지막 줄을 남긴 자리에서 MV_EV_M(200m) 넘게, 그리고 MV_EV_GAP(2.8분) 넘게 지났을 때만 남긴다.
 const TRAIL_KEEP = 3 * DAY, TRAIL_MS = 6 * 3600000, MAX_TRAIL = 1500, TRAIL_PTS = 400, CRUMB_M = 40, MV_EV_M = 200, MV_EV_GAP = 170000;
-// ───────── 지난 경로 보관(s391 · s453 개정): 한 곳에 10분 넘게 머물면 그 전까지 이동한 길을 한 건으로 닫아 가족구성원당 10개까지 둔다(11번째부터 가장 오래된 것을 지운다) — 닫으면 지도의 실시간 흔적 줄은 지우고 새로 그린다 ─────────
+// ───────── 지난 경로 보관(s391 · s453 개정): 한 곳에 10분 넘게 머물면 그 전까지 이동한 길을 한 건으로 닫아 7일 동안 둔다(s589: 전에는 10개뿐이라 이틀이면 밀려났다 · 가족구성원당 RT_KEEP 개까지) — 닫으면 지도의 실시간 흔적 줄은 지우고 새로 그린다 ─────────
 // 정지 = 위치가 이어서 들어오는 동안 반경 RT_DWELL_M(50m) 안에 RT_DWELL_MS(10분) 넘게(s453, YJ: 10분 이상 주변 50m 안이면 흔적을 지우고 저장). 낯선 곳 알림(strangeStop)은 예전 그대로 30분(RT_ODD_MS) 넘게 머물 때만. 보고가 RT_GAP_MS(20분) 넘게 끊기면 '정지'로 치지 않는다(꺼졌던 폰으로 가짜 경로를 만들지 않게).
 // 이동 거리가 RT_MIN_M(150m) 미만이면 저장하지 않는다(집 안 · GPS 흔들림이 10칸을 채우지 않게). 점은 RT_PTS(300)개 이하로 간추려 둔다(화면 지도가 400점까지 받는다).
-const RT_KEEP = 10, RT_MIN_M = 150, RT_DWELL_M = 50, RT_DWELL_MS = 10 * 60000, RT_ODD_MS = 30 * 60000, RT_GAP_MS = 20 * 60000, RT_PTS = 300, RT_VIEW_MS = 10 * 60000;
-// 지난 경로는 10개이면서 7일(RT_MAX_AGE)이 지나면 지운다(개인정보: 오래 쌓아 두지 않는다 — DESIGN.md 9장 11번). 머문 곳은 30일(STRANGE_KEEP) · 도착/출발 알림 시각은 하루.
+const RT_KEEP = 60, RT_SPAN_M = 100, RT_MARKS = 6, RT_MIN_M = 150, RT_DWELL_M = 50, RT_DWELL_MS = 10 * 60000, RT_ODD_MS = 30 * 60000, RT_GAP_MS = 20 * 60000, RT_PTS = 300, RT_VIEW_MS = 10 * 60000;
+// 지난 경로는 7일(RT_MAX_AGE)이 지나면 지운다 · 많아도 RT_KEEP 개(개인정보: 오래 쌓아 두지 않는다 — DESIGN.md 9장 11번). 머문 곳은 30일(STRANGE_KEEP) · 도착/출발 알림 시각은 하루.
 const RT_MAX_AGE = 7 * 24 * 3600000;
 // s587 (YJ "실제 다닌 길로만 · 출발점과 도착점을 대각선으로 잇지 마라"): 가족구성원 앱이 움직이는 동안 5초마다 잡은 점을 1분치씩 모아 보낸다(/c/loc 의 tr) → trk 표에 한 묶음 = 한 줄로 둔다.
 // 점 모양 [위도, 경도] · 바로 앞 점과 이어지지 않으면 [위도, 경도, 1]. 이어지지 않는 곳은 지도에서 선을 긋지 않는다. 옛 앱의 듬성한 점(locs)은 RT_JOIN_M(120m) 안일 때만 잇는다.
@@ -131,7 +131,7 @@ function rtThin(pts, max) {
   const xy = pts.map((q) => [q[1] * k * c, q[0] * k]);
   const run = (eps) => {
     const keep = new Uint8Array(pts.length), stack = [];
-    for (let i = 1, s = 0; i <= pts.length; i++) if (i === pts.length || pts[i][2]) { keep[s] = 1; keep[i - 1] = 1; stack.push([s, i - 1]); s = i; }
+    for (let i = 1, s = 0; i <= pts.length; i++) if (i === pts.length || pts[i][2] || pts[i][3] - pts[i - 1][3] > 120000) { keep[s] = 1; keep[i - 1] = 1; stack.push([s, i - 1]); s = i; }
     while (stack.length) {
       const [a, b] = stack.pop();
       let bi = -1, bd = eps;
@@ -146,7 +146,7 @@ function rtThin(pts, max) {
   };
   for (let eps = 4; eps < 60; eps *= 1.5) { const out = run(eps); if (out.length <= max) return out; }
   const all = run(40), n = all.length - max;                                    // 더 뭉개면 길 모양을 잃는다 — 오래된 앞쪽을 버리고 뒤쪽을 살린다
-  const cut = all.slice(n); cut[0] = [cut[0][0], cut[0][1], 1];
+  const cut = all.slice(n); cut[0] = cut[0].length > 3 ? [cut[0][0], cut[0][1], 1, cut[0][3]] : [cut[0][0], cut[0][1], 1];
   return cut;
 }
 /** 끊긴 곳(셋째 값 1)에서 나눈 토막들 */
@@ -154,15 +154,16 @@ function rtSegs(pts) { const out = []; for (const q of pts) { if (!out.length ||
 /** 기록(rows: {la,lo,g}) → 점들. g 1 = 앞 점과 이어짐 · 2 = 끊김 · 없음(옛 앱) = join m 안일 때만 이어짐 */
 function rtPts(rows, from, to, hav) {
   const pts = [];
-  const push = (la, lo, g, lim) => {
+  const push = (la, lo, g, lim, t) => {
     const l = pts[pts.length - 1], q = [+(+la).toFixed(5), +(+lo).toFixed(5)], d = l ? hav(l[0], l[1], q[0], q[1]) : 0;
     const brk = !!l && (g === 2 || (g !== 1 && d > lim));
     if (l && d < 5 && !brk) return;
     if (brk) q.push(1);
+    if (t) { q[2] = brk ? 1 : 0; q[3] = t; }          // s589: 넷째 값 = 그 자리를 지난 시각(지도에 시각을 찍는다)
     pts.push(q);
   };
   if (from) push(from[0], from[1], 0, RT_JOIN_M);
-  rows.forEach((r, i) => push(r.la, r.lo, i === 0 && from ? 0 : r.g, r.g ? RT_NEAR_M : RT_JOIN_M));
+  rows.forEach((r, i) => push(r.la, r.lo, i === 0 && from && r.g !== 1 ? 0 : r.g, r.g ? RT_NEAR_M : RT_JOIN_M, r.t));
   if (to) push(to[0], to[1], 0, rows.length && rows[rows.length - 1].g ? RT_NEAR_M : RT_JOIN_M);
   return pts;
 }
@@ -171,13 +172,47 @@ function rtBuild(rows, c, hav) {
   const pts = rtPts(rows, c.from, c.to, hav);
   if (pts.length < 2) return null;
   const m = rtLen(pts, hav);
-  if (m < RT_MIN_M) return null;
+  if (m < RT_MIN_M || rtSpan(pts, hav) < RT_SPAN_M) return null;
   return { pts: rtThin(pts, RT_PTS), m: Math.round(m) };
 }
+/** s589: 처음 자리에서 가장 멀리 간 거리(m) — 집 안에서 위치가 튀어 생긴 '몇 km 짜리 낙서'는 길이는 길어도 멀리 가지 않는다. 한 점만 튄 것은 세지 않게 앞뒤 셋의 가운데 값으로 본다 */
+function rtSpan(pts, hav) {
+  const mid = (a, b, c) => Math.max(Math.min(a, b), Math.min(Math.max(a, b), c)), o = pts[0], d = pts.map((q) => hav(o[0], o[1], q[0], q[1]));
+  if (d.length < 5) return Math.max(...d);
+  let m = 0; for (let i = 1; i < d.length - 1; i++) m = Math.max(m, mid(d[i - 1], d[i], d[i + 1]));
+  return m;
+}
+/** s589: 끊겼다 한꺼번에 온 기록을 '머문 곳'에서 나눈다(온라인이었다면 10분 정지마다 따로 저장됐을 길들) */
+function rtSplit(rows, hav) {
+  const out = []; let cur = [], a = 0, stay = false;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], b = rows[a], p = rows[i - 1], gap = p ? r.t - p.t : 0;          // 오래 비었는데 그 사이 거의 못 간 곳(걷기보다 훨씬 느림)도 머문 것이다 — 지하철처럼 멀리 간 빈 곳은 아니다
+    if (i && hav(b.la, b.lo, r.la, r.lo) > RT_DWELL_M && !(gap >= RT_DWELL_MS && hav(p.la, p.lo, r.la, r.lo) <= Math.max(RT_JOIN_M, gap / 4000))) { if (stay) { stay = false; cur = [p]; } a = i; }
+    else if (i && r.t - (hav(b.la, b.lo, r.la, r.lo) > RT_DWELL_M ? p.t : b.t) >= RT_DWELL_MS) { if (!stay) { out.push(cur); stay = true; } a = i; cur = [r]; continue; }
+    if (!stay) cur.push(r);
+  }
+  if (!stay && cur.length) out.push(cur);
+  return out.filter((g) => g.length);
+}
+/** s589: 지도에 찍을 시각 — 길을 고르게 나눈 정각(5 · 10 · 15 · 30분 …)에 있던 자리. 끊긴 사이는 찍지 않는다 */
+function rtMarks(pts, hav, max) {
+  const ts = pts.filter((q) => q[3]); if (ts.length < 2) return [];
+  const t0 = ts[0][3], t1 = ts[ts.length - 1][3], step = [5, 10, 15, 30, 60, 120, 240].map((x) => x * 60000).find((x) => (t1 - t0) / x <= max) || 480 * 60000, out = [];
+  const far = (la, lo, q) => hav(la, lo, q[0], q[1]) >= 60;
+  for (let t = Math.ceil(t0 / step) * step; t < t1 && out.length < max; t += step) {
+    let i = 1; while (i < pts.length && !(pts[i][3] >= t)) i++;
+    const a = pts[i - 1], b = pts[i]; if (!b || !a || !a[3] || b[2] || b[3] - a[3] > 30 * 60000) continue;
+    const u = b[3] > a[3] ? (t - a[3]) / (b[3] - a[3]) : 0, la = +(a[0] + (b[0] - a[0]) * u).toFixed(5), lo = +(a[1] + (b[1] - a[1]) * u).toFixed(5);
+    if (far(la, lo, pts[0]) && far(la, lo, pts[pts.length - 1]) && (!out.length || far(la, lo, [out[out.length - 1].la, out[out.length - 1].lo]))) out.push({ la, lo, t });
+  }
+  return out;
+}
+/** 저장할 모양: 시각은 t0 부터의 초 */
+function rtPack(pts, t0) { return JSON.stringify({ d: 2, t: t0, p: pts.map((q) => (q[3] ? [q[0], q[1], q[2] ? 1 : 0, Math.round((q[3] - t0) / 1000)] : q[2] ? [q[0], q[1], 1] : [q[0], q[1]])) }); }
 /** 저장된 길 읽기 — 새 모양 {d:1,p:[…]} 은 끊긴 곳이 적혀 있다. 옛 모양(점 배열)은 듬성한 점이라 RT_JOIN_M 넘게 떨어진 곳을 끊는다. */
 function rtLoad(txt, hav) {
   let j = null; try { j = JSON.parse(txt); } catch (e) { return null; }
-  if (j && Array.isArray(j.p)) return j.p;
+  if (j && Array.isArray(j.p)) return j.d === 2 ? j.p.map((q) => (q.length > 3 ? [q[0], q[1], q[2], j.t + q[3] * 1000] : q)) : j.p;
   return Array.isArray(j) ? rtPts(j.map((q) => ({ la: q[0], lo: q[1] })), null, null, hav) : null;
 }
 /** 지도에 줄 것: 이어진 길 하나면 line. 끊긴 곳이 있으면 segs(토막들 — 새 앱) + line(옛 앱은 한 줄밖에 못 그리므로 토막 하나만: 지난 경로는 가장 긴 것, 실시간은 마지막 것). */
@@ -205,7 +240,10 @@ function trkClean(tr, tn, now, lastT) {
 function trkRows(rows) {
   const out = [];
   for (const r of rows) { let a; try { a = JSON.parse(r.pts); } catch (e) { continue; } for (const q of a) out.push({ la: q[0], lo: q[1], t: r.t0 + q[2] * 1000, g: q[3] ? 2 : 1 }); }
-  return out;
+  let up = true; for (let i = 1; i < out.length && up; i++) up = out[i].t > out[i - 1].t;          // s589: 같은 기록이 겹쳐 들어왔으면(동시에 두 번) 시각대로 놓고 겹친 것은 뺀다 — 안 그러면 끝에서 처음으로 가로지르는 선이 생긴다
+  if (up) return out;
+  out.sort((x, y) => x.t - y.t || x.g - y.g);
+  return out.filter((q, i) => !i || q.t > out[i - 1].t);
 }
 // ── routes:end ──
 // ───────── 안전 알림(s392) ─────────
@@ -266,23 +304,32 @@ async function walkRows(DB, cid, t0, t1) {
   return old.length && nw.length ? old.concat(nw).sort((x, y) => x.t - y.t) : nw.length ? nw : old;
 }
 /** 보고가 올 때마다 부른다: 정지 판정 상태를 한 걸음 옮기고, 30분 정지가 확인되면 지금까지의 길을 한 건으로 저장한다. 저장했으면 true. */
-async function routeStep(env, DB, cid, la, lo, now, lastT, name) {
-  const row = await DB.prepare('SELECT dla,dlo,dt,cl,od,rte,rsa,rso,sn,en FROM rtst WHERE cid=?').bind(cid).first();
+/** s589: 기록 → 지난 경로 저장(머문 곳에서 나눠 여러 개일 수 있다). 하나라도 저장했으면 true */
+async function rtSave(DB, cid, rows, c, now) {
+  const gs = rtSplit(rows, hav), st = [];
+  if (!gs.length) gs.push([]);
+  for (let i = 0; i < gs.length; i++) {
+    const g = gs[i], first = i === 0, last = i === gs.length - 1, a = g[0], z = g[g.length - 1];
+    const b = rtBuild(g, { from: first ? c.from : null, to: last ? c.to : null }, hav);
+    if (!b) continue;
+    const t0 = a ? a.t : c.t1, t1 = last || !z ? c.t1 : z.t;
+    const sn = first && c.sn ? c.sn : a ? await nearPlaceName(DB, cid, a.la, a.lo) : '', en = last && c.en ? c.en : z ? await nearPlaceName(DB, cid, z.la, z.lo) : '';
+    st.push(DB.prepare('INSERT INTO routes(cid,t0,t1,m,sn,en,pts) VALUES(?,?,?,?,?,?,?)').bind(cid, t0, t1, b.m, String(sn || '').slice(0, 20), String(en || '').slice(0, 20), rtPack(b.pts, t0)));
+  }
+  if (!st.length) return false;
+  st.push(DB.prepare('DELETE FROM routes WHERE cid=? AND id NOT IN (SELECT id FROM routes WHERE cid=? ORDER BY id DESC LIMIT ?)').bind(cid, cid, RT_KEEP), DB.prepare('DELETE FROM routes WHERE cid=? AND t1<?').bind(cid, now - RT_MAX_AGE));
+  await DB.batch(st);
+  return true;
+}
+async function routeStep(env, DB, cid, la, lo, now, lastT, name, hold) {
+  const row = await DB.prepare('SELECT dla,dlo,dt,cl,od,rte,rsa,rso,sn,en,rtu FROM rtst WHERE cid=?').bind(cid).first();
   const r = rtNext(row || null, la, lo, now, lastT, name, hav);
   let saved = false;
+  if (r.close && hold) return false;                                             // s589: 끊겼던 동안의 길이 아직 오는 중 — 다 온 다음 보고에서 닫는다(반쪽만 저장되지 않게)
   if (r.close) {
     const c = r.close;
-    const rows = await walkRows(DB, cid, (c.since || 0) + 1, c.t1);
-    const b = rtBuild(rows, c, hav);
-    if (b) {
-      const t0 = rows.length ? rows[0].t : c.t1;
-      await DB.batch([
-        DB.prepare('INSERT INTO routes(cid,t0,t1,m,sn,en,pts) VALUES(?,?,?,?,?,?,?)').bind(cid, t0, c.t1, b.m, String(c.sn || '').slice(0, 20), String(c.en || '').slice(0, 20), JSON.stringify({ d: 1, p: b.pts })),
-        DB.prepare('DELETE FROM routes WHERE cid=? AND id NOT IN (SELECT id FROM routes WHERE cid=? ORDER BY id DESC LIMIT ?)').bind(cid, cid, RT_KEEP),
-        DB.prepare('DELETE FROM routes WHERE cid=? AND t1<?').bind(cid, now - RT_MAX_AGE),
-      ]);
-      saved = true;
-    }
+    saved = await rtSave(DB, cid, await walkRows(DB, cid, (c.since || 0) + 1, c.t1), c, now);
+    await DB.prepare('UPDATE rtst SET rtu=? WHERE cid=?').bind(c.t1, cid).run();
   }
   const o = r.st;
   if (!row || row.dla !== o.dla || row.dlo !== o.dlo || row.dt !== o.dt || row.cl !== o.cl || (row.od || 0) !== (o.od || 0) || row.rte !== o.rte || row.rsa !== o.rsa || row.rso !== o.rso || row.sn !== o.sn || row.en !== o.en)
@@ -541,8 +588,8 @@ async function famKey(pid) { return (await sha('fam:' + pid)).slice(0, 12); }
 /** 지금 알림을 실제로 받을 수 있는 부모 수(notifyParents 와 같은 조건) — 0 이면 가족구성원 앱에 "알림이 가지 않아요" 라고 알려 준다. */
 async function pushable(DB, cid, all) {
   const r = all
-    ? await DB.prepare("SELECT COUNT(*) n FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=? AND d.ft<>''").bind(cid).first()
-    : await DB.prepare("SELECT COUNT(*) n FROM links l JOIN devices d ON d.id=l.pid JOIN gd g ON g.pid=l.pid AND g.v>=? WHERE l.cid=? AND d.ft<>''").bind(GD_VER, cid).first();
+    ? await DB.prepare("SELECT COUNT(*) n FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=? AND d.ft<>'' AND d.fo=0").bind(cid).first()
+    : await DB.prepare("SELECT COUNT(*) n FROM links l JOIN devices d ON d.id=l.pid JOIN gd g ON g.pid=l.pid AND g.v>=? WHERE l.cid=? AND d.ft<>'' AND d.fo=0").bind(GD_VER, cid).first();
   return (r && r.n) || 0;
 }
 // ───────── 긴급 호출 · 안전하게 도착 · 데리러 와줘(s399) ─────────
@@ -618,7 +665,7 @@ async function callRequest(env, DB, cid, body, now) {
   return { ok: true, id, linked, np, npw };
 }
 /** s588: 긴급 호출을 가족 누구도 확인하지 않았으면 약 1분 · 3분 뒤에 한 번씩 더 울린다(크론이 1분마다 본다). 확인 · 취소하면 멈춘다. */
-const SOS_AGAIN = [50000, 170000], SOS_AGAIN_MAX = 10 * 60000;
+const SOS_AGAIN = [50000, 170000, 590000], SOS_AGAIN_MAX = 15 * 60000;          // s589: 셋째(10분)는 소리를 멈추라는 뜻(quiet) — 길동무가 확인할 때까지 계속 울리므로, 아무도 없는 폰이 끝없이 울리지 않게
 async function sosAgain(env, DB, now) {
   const rows = (await DB.prepare("SELECT id,cid,k,t,la,lo,pl,st,rn FROM calls WHERE k='sos' AND st=0 AND rn<? AND t<=? AND t>? LIMIT 200").bind(SOS_AGAIN.length, now - SOS_AGAIN[0], now - SOS_AGAIN_MAX).all()).results || [];
   await inChunks(rows, 20, async (c) => {
@@ -626,7 +673,7 @@ async function sosAgain(env, DB, now) {
     const u = await DB.prepare('UPDATE calls SET rn=? WHERE id=? AND st=0 AND rn=? AND t=?').bind(c.rn + 1, c.id, c.rn, c.t).run();          // 먼저 잡은 쪽만 보낸다
     if (!(u && u.meta && u.meta.changes > 0)) return;
     const min = Math.max(1, Math.round((now - c.t) / 60000));
-    await notifyParents(env, DB, c.cid, (nm) => Object.assign(callPopData(c, nm || '가족구성원'), { k: 'sos', title: '🚨 긴급 호출 · 아직 확인 전', body: who(nm) + ' ' + min + '분 전에 긴급 호출을 했어요. 지금 길동무를 열어 확인해 주세요', tag: 'sos' }), true);
+    await notifyParents(env, DB, c.cid, (nm) => Object.assign(callPopData(c, nm || '가족구성원'), { k: 'sos', title: '🚨 긴급 호출 · 아직 확인 전', body: who(nm) + ' ' + min + '분 전에 긴급 호출을 했어요. 지금 길동무를 열어 확인해 주세요', tag: 'sos', ...(c.rn >= 2 ? { quiet: 1 } : {}) }), true);
     await bump(DB, c.cid);
   });
 }
@@ -665,6 +712,43 @@ async function arriveAuto(env, DB, cid, plId, name, now) {
   }
   const paid2 = await arrivePay(DB, cid, plId, now);                 // s422: 출발 단추 · 시각 규칙이 없어도 등록한 장소에 도착하면 포인트(그날 그 장소 첫 도착만)
   if (await zoneAlert(env, DB, cid, 'in', plId, name, now, paid2)) await ev(DB, cid, 'in', name, now);
+}
+/** s589: 인터넷이 끊긴 채 다닌 길이 뒤늦게 다 왔다 — 그 길에서 등록 장소에 도착한 때를 찾아 '언제 도착했는지' 를 바로잡아 알린다(전에는 "도착하지 않았어요" 만 가고 끝이었다).
+ *  돌려주는 값: here 지금도 있는 장소 번호(그 장소의 '방금 도착' 알림은 다시 보내지 않는다) · left 끊긴 동안 떠난 장소들(지금 시각으로 '멀어졌어요' 를 보내지 않는다) */
+const LATE_MS = 5 * 60000, LOST_MS = 12 * 60000;
+async function lateSweep(env, DB, cid, pls, la, lo, now, from) {
+  const st = await DB.prepare('SELECT rtu,dt,cl,dla,dlo FROM rtst WHERE cid=?').bind(cid).first();
+  const rows = await walkRows(DB, cid, Math.max(from - 60000, now - DAY), now), found = [];
+  for (const q of pls) {
+    let on = null;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i], d = hav(r.la, r.lo, q.la, q.lo);
+      if (on && d > HERE_M + 60) { found.push({ k: 'lv', q, t: r.t }); on = null; continue; }
+      if (on || d > ARR_AUTO_M) continue;
+      let j = i; while (j + 1 < rows.length && hav(rows[j + 1].la, rows[j + 1].lo, q.la, q.lo) <= ARR_AUTO_M + 30) j++;          // 지나치기만 한 것은 도착이 아니다: 그 언저리에 2분 넘게 있었거나 거기서 기록이 멈췄다
+      if (j + 1 < rows.length && rows[j + 1].t - r.t < 2 * 60000) { i = j; continue; }
+      on = r; found.push({ k: 'in', q, t: r.t });
+    }
+  }
+  found.sort((x, y) => x.t - y.t);
+  let told = 0; const left = [];
+  for (const f of found.slice(-12)) {
+    if (f.k === 'lv' && f.t > now - LATE_MS) continue;                    // 방금 떠난 것은 아래의 평소 흐름이 알린다
+    const seen = await DB.prepare("SELECT 1 a FROM evs WHERE cid=? AND x=? AND t>? AND t<? AND k IN " + (f.k === 'in' ? "('in','done','at')" : "('lv')") + ' LIMIT 1').bind(cid, f.q.name.slice(0, 40), f.t - 15 * 60000, f.t + 15 * 60000).first();
+    if (seen) continue;                                                  // 그때 이미 알렸다
+    if (f.k === 'lv') { left.push(f.q.id); await ev(DB, cid, 'lv', f.q.name, f.t); continue; }
+    await DB.prepare("UPDATE trips SET ta=CASE WHEN ta=0 THEN ? ELSE ta END, tc=CASE WHEN st='go' AND tc=0 THEN ? ELSE tc END, pn=pn|12, st=CASE WHEN st='go' THEN 'done' ELSE st END WHERE cid=? AND pl=? AND day=? AND tc=0").bind(f.t, f.t, cid, f.q.id, kstParts(f.t).ds).run();
+    const paid = await arrivePay(DB, cid, f.q.id, f.t);
+    await ev(DB, cid, 'in', f.q.name, f.t);
+    if (told++ < 3) await notifyParents(env, DB, cid, (nm) => ({ k: 'zone', title: '길동무', body: who(nm) + ' ' + evWhen(f.t, now) + '에 ' + f.q.name + '에 도착했어요' + (paid ? ' (포인트 +' + ARRIVE_PT + ')' : '') + (f.t > now - LATE_MS ? '' : ' · 인터넷이 끊겨 지금 알려 드려요'), tag: 'zone' + f.q.id }));
+  }
+  // 집에서 나가 끊긴 채 다니다 집에 돌아와 연결된 폰 — 서버가 보기엔 줄곧 집이라 길을 닫을 일이 없었다. 늦게 온 기록으로 그 사이의 길들을 저장한다(다른 곳에서 연결되면 거기서 10분 머물 때 routeStep 이 나눠 저장한다)
+  if (st && st.cl && hav(st.dla, st.dlo, la, lo) <= RT_DWELL_M) {
+    const rs = await walkRows(DB, cid, Math.max(st.rtu || 0, st.dt) + 1, now);
+    if (rs.length) { await rtSave(DB, cid, rs, { t1: rs[rs.length - 1].t, from: null, to: null, sn: '', en: '' }, now); await DB.prepare('UPDATE rtst SET rtu=? WHERE cid=?').bind(rs[rs.length - 1].t, cid).run(); }
+  }
+  let here = ''; for (const q of pls) if (hav(la, lo, q.la, q.lo) <= ARR_AUTO_M + 30 && found.some((f) => f.k === 'in' && f.q.id === q.id)) here = q.id;
+  return { here, left };
 }
 /** 배터리가 낮으면 부모에게(3시간에 한 번) */
 async function battAlert(env, DB, cid, bt, now) {
@@ -759,16 +843,21 @@ async function inChunks(arr, n, fn) {
 async function tripsCron(env, DB, now) {
   // s424: 장소가 있는 가족구성원을 한 명씩 돌며 읽던 것을 표 하나로 한꺼번에(가족구성원 수가 늘어도 DB 호출 수가 같다). 오늘 약속 시각 30분 전 ~ 2시간 안인 장소에만 '오늘 일정' 줄을 만들고, 새로 생긴 가족구성원만 화면을 깨운다.
   const kp = kstParts(now), ds0 = dayStart(now);
-  const made = await DB.prepare("INSERT OR IGNORE INTO trips(id,cid,pl,day,st,tn) SELECT id||':'||?1, cid, id, ?1, 'due', ?2 FROM places WHERE ((days >> ?3) & 1)=1 AND (hh*60+mm)*60000 >= ?4 AND (hh*60+mm)*60000 <= ?5").bind(kp.ds, now, kp.wd, now - ds0 - STAY, now - ds0 + LEAD).run();
+  const made = await DB.prepare("INSERT OR IGNORE INTO trips(id,cid,pl,day,st,tn) SELECT id||':'||CAST(?1 AS INTEGER), cid, id, CAST(?1 AS INTEGER), 'due', ?2 FROM places WHERE ((days >> ?3) & 1)=1 AND (hh*60+mm)*60000 >= ?4 AND (hh*60+mm)*60000 <= ?5").bind(kp.ds, now, kp.wd, now - ds0 - STAY, now - ds0 + LEAD).run();
   if (made && made.meta && made.meta.changes > 0)          // 새로 생긴 줄(tn = 지금)이 있는 가족구성원의 화면만 한 번에 깨운다(가족구성원마다 쓰기 1번씩 하지 않고 문장 하나로)
     await DB.prepare('INSERT INTO rev(cid,n) SELECT DISTINCT cid,1 FROM trips WHERE tn=? AND day=? ON CONFLICT(cid) DO UPDATE SET n=n+1').bind(now, kp.ds).run();
   if (!saOf(env)) return;
-  const rows = (await DB.prepare('SELECT t.id id,t.cid cid,t.st st,t.ta ta,t.tc tc,t.pn pn,p.name name,p.hh hh,p.mm mm FROM trips t JOIN places p ON p.id=t.pl WHERE t.day=? AND ((t.pn&1)=0 OR (t.pn&8)=0) AND (p.hh*60+p.mm)*60000 >= ? AND (p.hh*60+p.mm)*60000 <= ?').bind(kp.ds, now - ds0 - STAY, now - ds0 + LEAD).all()).results || [];
+  const rows = (await DB.prepare('SELECT t.id id,t.cid cid,t.st st,t.ta ta,t.tc tc,t.pn pn,p.name name,p.hh hh,p.mm mm,l.t lt FROM trips t JOIN places p ON p.id=t.pl LEFT JOIN loc l ON l.cid=t.cid WHERE t.day=? AND ((t.pn&1)=0 OR (t.pn&8)=0) AND (p.hh*60+p.mm)*60000 >= ? AND (p.hh*60+p.mm)*60000 <= ?').bind(kp.ds, now - ds0 - STAY, now - ds0 + LEAD).all()).results || [];
   await inChunks(rows, 20, async (r) => {
     const eta = etaOf(r, now);
     if (r.st === 'due' && !(r.pn & 1) && now >= eta - LEAD && now < eta + STAY && (await once(DB, r.id, 1)))
       await notifyChild(env, DB, r.cid, { k: 'due', title: '길동무 패밀리', body: r.name + '에 가야해요', tag: 'trip' + r.id });
-    if (!(r.pn & 8) && !r.tc && !r.ta && now >= eta + MISS_AFTER && now <= eta + STAY && (await once(DB, r.id, 8)))
+    if ((r.pn & 8) || r.tc || r.ta || now < eta + MISS_AFTER || now > eta + STAY) return;
+    if (!r.lt || now - r.lt > LOST_MS) {                               // s589: 위치가 끊겨 있으면 도착했는지 모르는 것이지 도착하지 않은 게 아니다
+      if (!(r.pn & 16) && (await once(DB, r.id, 16))) await notifyParents(env, DB, r.cid, (nm) => ({ k: 'miss', title: '길동무', body: who(nm) + ' ' + r.name + '에 도착했는지 확인할 수 없어요 (' + clock(eta) + ' 약속) · ' + (r.lt ? evWhen(r.lt, now) + '부터 위치가 끊겼어요' : '위치를 받지 못했어요'), tag: 'trip' + r.id }));
+      return;
+    }
+    if (await once(DB, r.id, 8))
       await notifyParents(env, DB, r.cid, (nm) => ({ k: 'miss', title: '길동무', body: who(nm) + ' ' + r.name + '에 ' + (r.st === 'go' ? '가고 있어요 · 약속 시각(' + clock(eta) + ')이 지났어요' : '도착하지 않았어요 (' + clock(eta) + ' 약속)'), tag: 'trip' + r.id }));
   });
 }
@@ -918,7 +1007,7 @@ async function addCol(DB, table, col, ddl) {              // 옛 표에 열을 �
   try { await DB.prepare('ALTER TABLE ' + table + ' ADD COLUMN ' + col + ' ' + ddl).run(); } catch (e) { /* 다른 요청이 먼저 덧붙였다 */ }
 }
 // s424: 서버가 새로 뜰 때마다 표 · 열 확인(약 70번)을 하던 것을 '버전 한 줄 확인'으로 바꿨다. 표 · 열을 고치면(아래 migrate) SCHEMA_V 도 올려야 새 서버가 다시 준비한다(시험이 지켜 준다).
-const SCHEMA_V = 's588-1';
+const SCHEMA_V = 's589-1';
 async function init(DB) {
   if (ready) return;
   try {
@@ -1010,6 +1099,12 @@ async function migrate(DB) {
   await addCol(DB, 'loc', 'ha', 'REAL NOT NULL DEFAULT 0');                // 움직임 판단 기준점(위도 · 경도 · 시각) — 이 점에서 8m 넘게 벗어나면 '움직이는 중'이고 가는 방향을 새로 계산한다
   await addCol(DB, 'loc', 'hb', 'REAL NOT NULL DEFAULT 0');
   await addCol(DB, 'loc', 'hat', 'INTEGER NOT NULL DEFAULT 0');
+  await addCol(DB, 'devices', 'fo', 'INTEGER NOT NULL DEFAULT 0');         // s589: 부모 폰의 알림이 꺼져 있다(1) — 토큰은 있어도 알림이 뜨지 않는다. 앱이 알려 준다(모르면 0)
+  await addCol(DB, 'rtst', 'late', 'INTEGER NOT NULL DEFAULT 0');          // s589: 끊겼던 동안의 길이 늦게 오는 중(그 길의 첫 시각) — 다 오면 도착 · 지난 경로를 뒤늦게라도 정리한다
+  await addCol(DB, 'rtst', 'rtu', 'INTEGER NOT NULL DEFAULT 0');           // s589: 여기까지의 길은 이미 지난 경로로 정리했다(시각)
+  await DB.prepare('DELETE FROM trk WHERE id NOT IN (SELECT MIN(id) FROM trk GROUP BY cid,t0)').run();      // s589: 같은 묶음이 동시에 두 번 와도 한 번만
+  await DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS trk_c0 ON trk(cid,t0)').run();
+  await DB.prepare("DELETE FROM trips WHERE id LIKE '%.0'").run();         // s589: 크론이 '…:20261231.0' 이라는 번호로 하나 더 만들던 오늘 일정(D1 은 숫자를 실수로 받는다)
   await addCol(DB, 'calls', 'rn', 'INTEGER NOT NULL DEFAULT 0');            // s588: 확인하지 않은 긴급 호출을 다시 울린 횟수
   await addCol(DB, 'cst', 'why', "TEXT NOT NULL DEFAULT ''");             // s588: 가족구성원 폰의 위치 상태(빈 글 = 괜찮음 · no 권한 꺼짐 · crs 대략만 · bg 앱을 쓸 때만 · gps 폰 위치 꺼짐)
   await addCol(DB, 'cst', 'whyt', 'INTEGER NOT NULL DEFAULT 0');           // 그 상태를 받은 시각 — 그 뒤에 위치가 다시 왔으면 옛 까닭은 보이지 않는다
@@ -1286,7 +1381,8 @@ async function childState(DB, cid, now) {
     out.trip = { id: r.id, name: r.name, near: m != null && m <= ARR_M && fresh, dist: m == null ? '' : fmtDist(m), text: m == null ? r.name + '까지 위치를 확인하는 중이에요' : r.name + '까지 ' + fmtDist(m), hint: m != null && m <= ARR_M && fresh ? '도착했어요! 확인을 눌러요' : '도착하면 확인을 눌러요' };
   }
   const cl = await DB.prepare("SELECT k,st,rn FROM calls WHERE cid=? AND k IN ('sos','pick') AND st IN (0,1) AND t>? ORDER BY t DESC LIMIT 1").bind(cid, now - CALL_OPEN_MS).first();
-  if (cl) out.call = { k: cl.k, st: cl.st, text: cl.st === 1 ? callAck(cl.k) : cl.rn > 0 ? '아직 확인 전이라 가족에게 다시 알렸어요. 급하면 119에 전화해 주세요' : cl.k === 'sos' ? '가족에게 알렸어요. 확인하지 않으면 1분 뒤에 다시 알려요' : '가족에게 알렸어요' };
+  const cnp = cl && cl.st === 0 ? await pushable(DB, cid, cl.k === 'sos') : 1;          // s589: 알림을 받을 수 있는 가족이 한 명도 없으면 '알렸어요' 라고 하지 않는다
+  if (cl) out.call = { k: cl.k, st: cl.st, text: cl.st === 1 ? callAck(cl.k) : cnp === 0 ? (cl.k === 'sos' ? '지금 알림을 받을 수 있는 가족이 없어요. 가족이나 119에 직접 전화해 주세요' : '지금 알림을 받을 수 있는 가족이 없어요. 직접 전화해 주세요') : cl.rn > 0 ? '아직 확인 전이라 가족에게 다시 알렸어요. 급하면 119에 전화해 주세요' : cl.k === 'sos' ? '가족에게 알렸어요. 확인하지 않으면 1분 뒤에 다시 알려요' : '가족에게 알렸어요' };
   out.cheers = ((await DB.prepare('SELECT x FROM cheers WHERE cid=? ORDER BY id LIMIT ?').bind(cid, MAX_CHEER).all()).results || []).map((r) => r.x);
   if (due) out.prompt = { id: due.r.id, name: due.r.name, text: hmTxt(due.r.hh, due.r.mm) + '까지 ' + due.r.name + '에 가야해요!' };
   return out;
@@ -1409,6 +1505,8 @@ function alertLines(nm, pls, trips, loc, now) {
     const dp = loc && loc.pla != null && loc.plt ? hav(loc.pla, loc.plo, pl.la, pl.lo) : null;
     if (tr && tr.tc) out.push({ tone: 'ok', s: who + ' ' + pl.name + '에 도착했어요 · ' + clock(tr.tc) + ' (포인트 +' + ARRIVE_PT + ')' });
     else if (d != null && d <= HERE_M) out.push({ tone: 'ok', s: who + ' ' + pl.name + '에 와 있어요 · ' + (tr && tr.ta ? clock(tr.ta) + ' 도착' : '지금') });
+    else if (now >= eta && tr && tr.ta) out.push({ tone: 'ok', s: who + ' ' + pl.name + '에 ' + clock(tr.ta) + '에 도착했어요' });          // s589: 다녀갔다(지금은 다른 곳)
+    else if (now >= eta && (!loc || now - loc.t > LOST_MS)) out.push({ tone: 'warn', s: who + ' ' + pl.name + '에 도착했는지 확인할 수 없어요 (' + hmS + ' 약속)' });
     else if (now >= eta) {
       const closer = d != null && dp != null && d < dp - 15;
       if ((tr && tr.st === 'go') || closer) out.push({ tone: 'go', s: who + ' ' + pl.name + '에 가고 있어요' + (d != null ? ' · 남은 ' + fmtDist(d) : '') });
@@ -1473,7 +1571,7 @@ async function hubScreen(DB, pid, cid, now) {
     ALL(DB.prepare('SELECT id,f,x,t FROM chat WHERE cid=? AND t>=? ORDER BY id DESC LIMIT ?').bind(cid, now - CHAT_KEEP, HUB_CHAT)),
     rdMap(DB, cid),
     DB.prepare('SELECT cl,rte,rsa,rso FROM rtst WHERE cid=?').bind(cid).first(),
-    tripsSync(DB, cid, now).then(() => Promise.all([todayTrips(DB, cid, now), ALL(DB.prepare('SELECT k,x,t FROM evs WHERE cid=? AND t>=? AND k NOT IN ' + EV_HIDE + ' ORDER BY id DESC LIMIT ?').bind(cid, now - EV_KEEP, EV_SHOW + 1))])),
+    tripsSync(DB, cid, now).then(() => Promise.all([todayTrips(DB, cid, now), ALL(DB.prepare('SELECT k,x,t FROM evs WHERE cid=? AND t>=? AND k NOT IN ' + EV_HIDE + ' ORDER BY t DESC,id DESC LIMIT ?').bind(cid, now - EV_KEEP, EV_SHOW + 1))])),
   ]);
   if (!gok) return gdScreen(nm);                                   // 법정대리인 확인 전에는 가족구성원 위치를 보여 주지 않는다
   if (!sok) return payScreen(nm);                                  // s431: 구독이 꺼져 있으면 늘 통과 · 켜져 있으면 구독자만
@@ -1491,18 +1589,23 @@ async function hubScreen(DB, pid, cid, now) {
   // 이동 경로: 지난 TRAIL_MS 동안 쌓인 점(최대 TRAIL_PTS 개로 솎음) + 지금 위치
   // s453 (YJ: 10분 넘게 50m 안에 머물면 흔적을 지우고 저장): 길을 닫은 정지에 머무는 동안은 흔적 줄이 없고, 출발하면 그 출발 자리(rsa·rso)부터 새로 그린다
   const trailRows = rst ? (rst.cl ? [] : trailRows0.filter((r) => r.t >= (rst.rte || 0))) : trailRows0;
-  const trailOrigin = rst && !rst.cl && rst.rsa != null && rst.rso != null && trailRows.length ? [rst.rsa, rst.rso] : null;
+  const trailOrigin = rst && !rst.cl && rst.rsa != null && rst.rso != null && trailRows.length && (rst.rte || 0) >= now - TRAIL_MS ? [rst.rsa, rst.rso] : null;
   const lastP = trailRows[trailRows.length - 1];
   let trail = trailRows.length ? rtThin(rtPts(trailRows, trailOrigin, loc && hav(lastP.la, lastP.lo, loc.la, loc.lo) <= (lastP.g ? RT_NEAR_M : RT_JOIN_M) ? [loc.la, loc.lo] : null, hav), TRAIL_PTS) : [];
   // 지난 경로 보기(s391): 부모가 고른 경로가 있고 10분이 안 지났으면 지도에 그 경로를(출발 · 도착 핀) 그린다 — 고르는 것도 그리는 것도 엔진, 앱은 받은 선과 핀을 그릴 뿐
-  const rview = vs && vs.rv && vs.rvt > now - RT_VIEW_MS ? await DB.prepare('SELECT id,t0,t1,m,sn,en,pts FROM routes WHERE id=? AND cid=?').bind(vs.rv, cid).first() : null;
+  const rday = vs && vs.rv < 0 && vs.rvt > now - RT_VIEW_MS ? await rtDay(DB, cid, -vs.rv) : null;          // s589: 하루 동안 다닌 길 모두
+  const rview = rday ? rday.r : vs && vs.rv > 0 && vs.rvt > now - RT_VIEW_MS ? await DB.prepare('SELECT id,t0,t1,m,sn,en,pts FROM routes WHERE id=? AND cid=?').bind(vs.rv, cid).first() : null;
   let rpts = null;
-  if (rview) rpts = rtLoad(rview.pts, hav);
+  if (rview) rpts = rday ? rday.pts : rtLoad(rview.pts, hav);
   const viewing = !!(rview && rpts && rpts.length >= 2);
   if (viewing) {
     trail = rtThin(rpts, TRAIL_PTS);
     pins.length = 0;
-    pins.push({ la: rpts[0][0], lo: rpts[0][1], k: 's', n: '출', l: rview.sn || '출발' }, { la: rpts[rpts.length - 1][0], lo: rpts[rpts.length - 1][1], k: 's', n: '도', l: rview.en || '도착' });
+    if (rday) pins.push(...rday.pins);
+    else {
+      const z = rpts[rpts.length - 1];                                             // s589: 출발 · 도착에 시각을 쓰고, 가운데에는 고르게 나눈 정각마다 있던 자리를 찍는다
+      pins.push(...rtMarks(rpts, hav, RT_MARKS).map((q) => ({ la: q.la, lo: q.lo, k: 't', n: clock(q.t), l: '' })), { la: rpts[0][0], lo: rpts[0][1], k: 'a', n: clock(rview.t0) + ' 출', l: rview.sn || '출발' }, { la: z[0], lo: z[1], k: 'b', n: clock(rview.t1) + ' 도', l: rview.en || '도착' });
+    }
   }
   const follow = !viewing && cpin < 0 && !!loc && !noLoc && watching && now - loc.t < 60000;                  // 실시간 따라가기(s393): 보는 중이고 위치가 방금 온 것일 때만 — 앱은 점을 부드럽게 옮기고 지도가 따라간다
   // 한 화면에 스크롤 없이(s414): 위에 카드가 얹히면 그만큼 지도를 줄여 아래 칸 크기가 그대로이게 한다 — 긴급 호출 · 데리러 와줘 카드는 가장 급한 하나만(긴급 우선, 아니면 최근)
@@ -1517,8 +1620,8 @@ async function hubScreen(DB, pid, cid, now) {
   ], { pad: [12, 8, 12, 0], ip: [14, 11, 14, 11], act: call('kx.open', '', c.id) }));
   const body = [];
   if (viewing) body.push(panel([
-    tx(rtTitle(rview, now), { size: 13, bold: true, lines: 1 }),
-    tx(rtSub(rview), { size: 11.5, color: 'sub', lines: 1, pad: [0, 3, 0, 8] }),
+    tx(rday ? rday.title : rtTitle(rview, now), { size: 13, bold: true, lines: 1 }),
+    tx(rday ? rday.sub : rtSub(rview), { size: 11.5, color: 'sub', lines: 1, pad: [0, 3, 0, 8] }),
     { t: 'row', gap: 8, kids: [btn('실시간으로 돌아가기', call('kr.live'), { fill: 'card2', tc: 'text', line: 'border', h: 38, size: 12.5 }), btn('다른 경로 보기', call('kr.open'), { fill: 'card2', tc: 'text', line: 'border', h: 38, size: 12.5 })] },
   ], { pad: [12, 10, 12, 0] }));
   if (kids.length > 1) body.push({ t: 'chips', pad: [12, 8, 12, 0], items: kids.map((k) => ({ label: nmOf(k), on: k.cid === cid, act: call('kc.' + k.cid) })) });
@@ -1527,7 +1630,7 @@ async function hubScreen(DB, pid, cid, now) {
   if (loc && cs.sh === 0) lines.unshift({ tone: 'warn', s: nm + '가 위치 공유를 껐어요 · 마지막 ' + clock(loc.t) });          // 안전 알림(s392): 위치가 안 오는 이유를 화면에서도 바로 알려 준다
   else if (whyCut(cs, loc) || (cs.why === 'bg' && loc && now - loc.t >= STALE_MS)) lines.unshift({ tone: 'warn', s: nm + ' ' + LOC_WHY[cs.why] + (loc ? ' · 마지막 ' + clock(loc.t) : '') });          // s588: 까닭을 알면 까닭을 말한다('앱 사용 중에만'은 실제로 끊겼을 때만)
   else if (loc && now - loc.t >= STALE_MS) lines.unshift({ tone: 'warn', s: '위치가 ' + ago(now - loc.t).replace(' 전', '') + ' 동안 들어오지 않아요 · 마지막 ' + clock(loc.t) });
-  { const me = await DB.prepare('SELECT ft,t FROM devices WHERE id=?').bind(pid).first(); if (me && !me.ft && now - me.t > 60000) lines.unshift({ tone: 'warn', s: '이 폰은 알림을 받을 수 없어요 · 휴대폰 설정에서 길동무 알림을 켜 주세요' }); }          // s542: 알림 토큰이 없는 부모는 긴급 호출도 못 받는다 — 화면에서라도 알린다
+  { const me = await DB.prepare('SELECT ft,fo,t FROM devices WHERE id=?').bind(pid).first(); if (me && (me.fo || (!me.ft && now - me.t > 60000))) lines.unshift({ tone: 'warn', s: '이 폰은 알림을 받을 수 없어요 · 휴대폰 설정에서 길동무 알림을 켜 주세요' }); }          // s542: 알림 토큰이 없는 부모는 긴급 호출도 못 받는다 — 화면에서라도 알린다
   if (loc && loc.bt >= 0 && loc.bt <= BATT_LOW && !loc.ch && now - loc.t < 30 * 60000) lines.unshift({ tone: 'warn', s: nm + ' 폰 배터리 ' + loc.bt + '%' });
   const st = [];                                                                   // 상태 글: {s, bold, color, size} — 칸에는 정확히 2줄(한 줄씩 · 길면 … 으로 줄임), 3째 줄부터는 아래 목록 맨 위 줄로 넘긴다
   if (!loc) {
@@ -1588,14 +1691,37 @@ async function histLines(DB, cid) {
 /** 지난 경로 줄 글: '11/03 06:20 → 06:48 · 3.2km' (같은 날이면 날짜 생략) */
 function rtTitle(r, now) { return evWhen(r.t0, now) + ' → ' + clock(r.t1) + ' · ' + fmtDist(r.m); }
 function rtSub(r) { const mi = Math.max(1, Math.round((r.t1 - r.t0) / 60000)); return (r.sn || '출발') + ' → ' + (r.en || '도착') + ' · ' + (mi >= 60 ? Math.floor(mi / 60) + '시간 ' + (mi % 60 ? mi % 60 + '분' : '') : mi + '분'); }
-/** 지난 경로 목록 팝업(최신이 위) — 누르면 지도에 그 경로가 그려진다 */
+const dsOf = (t) => kstParts(t).ds, dayName = (ds, now) => (ds === dsOf(now) ? '오늘' : ds === dsOf(now - DAY) ? '어제' : +String(ds).slice(4, 6) + '월 ' + +String(ds).slice(6) + '일 ' + WD[(new Date(Date.UTC(+String(ds).slice(0, 4), +String(ds).slice(4, 6) - 1, +String(ds).slice(6))).getUTCDay() + 6) % 7] + '요일');
+/** s589: 하루 동안 다닌 길을 모두 이은 것(길과 길 사이는 끊어 둔다). 없으면 null */
+async function rtDay(DB, cid, ds) {
+  const rows = ((await DB.prepare('SELECT id,t0,t1,m,sn,en,pts FROM routes WHERE cid=? ORDER BY t0 ASC,id ASC').bind(cid).all()).results || []).filter((r) => dsOf(r.t0) === ds);
+  const pts = [], pins = []; let m = 0;
+  for (const r of rows) {
+    const p = rtLoad(r.pts, hav); if (!p || p.length < 2) continue;
+    m += r.m; p.forEach((q, i) => pts.push(i || !pts.length ? q : q.length > 3 ? [q[0], q[1], 1, q[3]] : [q[0], q[1], 1]));
+    const z = p[p.length - 1];
+    if (!pins.length) pins.push({ la: p[0][0], lo: p[0][1], k: 'a', n: clock(r.t0) + ' 출', l: r.sn || '출발' });
+    if (pins.length < 20) pins.push({ la: z[0], lo: z[1], k: 't', n: clock(r.t1), l: r.en || '' });
+  }
+  if (pts.length < 2) return null;
+  Object.assign(pins[pins.length - 1], { k: 'b', n: pins[pins.length - 1].n + ' 도' });
+  const a = rows[0], z = rows[rows.length - 1];
+  return { r: { id: -ds, t0: a.t0, t1: z.t1, m, sn: a.sn, en: z.en }, pts, pins, title: dayName(ds, Date.now()) + ' 하루 · 경로 ' + rows.length + '개 · ' + fmtDist(m), sub: clock(a.t0) + ' ' + (a.sn || '출발') + ' → ' + clock(z.t1) + ' ' + (z.en || '도착') };
+}
+/** 지난 경로 목록 팝업(최신이 위 · s589 날짜별) — 누르면 지도에 그 경로가 그려진다 */
 async function rtSheet(DB, pid, cid, now, notice) {
   const cur = (await childrenOf(DB, pid)).find((k) => k.cid === cid), nm = nmOf(cur);
   const rows = (await DB.prepare('SELECT id,t0,t1,m,sn,en FROM routes WHERE cid=? ORDER BY id DESC LIMIT ?').bind(cid, RT_KEEP).all()).results || [];
-  const body = [tx(nm + ' 지난 경로', { size: 15, bold: true, pad: [16, 14, 16, 4] }), tx('한 곳에 10분 넘게 머물면 그 전까지의 길이 저장돼요 · 최대 ' + RT_KEEP + '개 · ' + RT_MIN_M + 'm 미만은 저장하지 않아요', { size: 11, color: 'sub', pad: [16, 0, 16, 8] })];
+  const body = [tx(nm + ' 지난 경로', { size: 15, bold: true, pad: [16, 14, 16, 4] }), tx('한 곳에 10분 넘게 머물면 그 전까지의 길이 저장돼요 · 7일 동안 볼 수 있어요 · ' + RT_MIN_M + 'm 미만은 저장하지 않아요', { size: 11, color: 'sub', pad: [16, 0, 16, 8] })];
   if (notice) body.push(tx(notice, { size: 12, bold: true, color: 'orange', pad: [16, 0, 16, 6] }));
   if (!rows.length) body.push(tx('아직 저장된 경로가 없어요', { size: 12.5, color: 'sub', pad: [16, 12, 16, 12] }));
-  if (rows.length) body.push(panel(rows.map((r) => ({ t: 'navrow', title: rtTitle(r, now), sub: rtSub(r), act: call('kr.' + r.id), size: 13, vp: 8 })), { pad: [12, 0, 12, 0], ip: [14, 6, 14, 6] }));
+  const days = new Map(); for (const r of rows.sort((x, y) => y.t0 - x.t0)) { const k = dsOf(r.t0); if (!days.has(k)) days.set(k, []); days.get(k).push(r); }
+  for (const [ds, rs] of days) {
+    body.push(tx(dayName(ds, now) + ' · ' + rs.length + '개', { size: 12.5, bold: true, pad: [16, 10, 16, 4] }));
+    const li = rs.map((r) => ({ t: 'navrow', title: clock(r.t0) + ' → ' + clock(r.t1) + ' · ' + fmtDist(r.m), sub: rtSub(r), act: call('kr.' + r.id), size: 13, vp: 8 }));
+    if (rs.length > 1) li.unshift({ t: 'navrow', title: '하루 동안 다닌 길 모두 보기', sub: fmtDist(rs.reduce((m, r) => m + r.m, 0)), act: call('kr.d' + ds), size: 13, vp: 8 });
+    body.push(panel(li, { pad: [12, 0, 12, 0], ip: [14, 6, 14, 6] }));
+  }
   const hk = await histLines(DB, cid);
   if (hk.length) body.push(panel(hk, { pad: [12, 8, 12, 0] }));
   body.push({ t: 'row', gap: 8, pad: [12, 12, 12, 14], kids: [btn('닫기', call('kl.close'), { fill: 'card2', tc: 'text', line: 'border' })] });
@@ -1605,7 +1731,7 @@ async function rtSheet(DB, pid, cid, now, notice) {
 /** 활동 기록 전체(위가 오래된 것, 아래가 최근) */
 async function evSheet(DB, pid, cid, now) {
   const cur = (await childrenOf(DB, pid)).find((k) => k.cid === cid), nm = nmOf(cur);
-  const rows = ((await DB.prepare('SELECT k,x,t FROM evs WHERE cid=? AND t>=? AND k NOT IN ' + EV_HIDE + ' ORDER BY id DESC LIMIT ?').bind(cid, now - EV_KEEP, MAX_EV).all()).results || []).reverse();
+  const rows = ((await DB.prepare('SELECT k,x,t FROM evs WHERE cid=? AND t>=? AND k NOT IN ' + EV_HIDE + ' ORDER BY t DESC,id DESC LIMIT ?').bind(cid, now - EV_KEEP, MAX_EV).all()).results || []).reverse();
   const body = [tx(nm + ' 활동 기록', { size: 15, bold: true, pad: [16, 14, 16, 4] }), tx('최근 3일 · 아래로 갈수록 최근이에요', { size: 11, color: 'sub', pad: [16, 0, 16, 6] })];
   if (!rows.length) body.push(tx('아직 활동이 없어요', { size: 12.5, color: 'sub', pad: [16, 12, 16, 12] }));
   rows.forEach((e) => body.push(tx(evWhen(e.t, now) + '  ' + evText(e, nm), { size: 12.5, pad: [16, 4, 16, 0] })));
@@ -1872,14 +1998,14 @@ async function newDraft(DB, pid, cid, la, lo, now) {
 }
 
 /** 기기 푸시 토큰을 저장한다(같은 토큰이 다른 기기에 남아 있으면 지운다 — 앱을 지웠다 깔았을 때 알림이 엉키지 않게) */
-async function saveFt(DB, id, tk, now) {
+async function saveFt(DB, id, tk, now, en) {
   if (typeof tk !== 'string' || tk.length < 20 || tk.length > 400 || /[^\w:.\-]/.test(tk)) return { ok: false, err: '토큰 모양이 맞지 않아요' };
-  await DB.batch([DB.prepare("UPDATE devices SET ft='' WHERE ft=? AND id<>?").bind(tk, id), DB.prepare('UPDATE devices SET ft=?,fa=? WHERE id=?').bind(tk, now, id)]);
+  await DB.batch([DB.prepare("UPDATE devices SET ft='' WHERE ft=? AND id<>?").bind(tk, id), DB.prepare('UPDATE devices SET ft=?,fa=?,fo=? WHERE id=?').bind(tk, now, en === 0 ? 1 : 0, id)]);          // s589: en 0 = 폰에서 알림을 꺼 두었다
   return { ok: true };
 }
 // ───────── 개인정보 처리방침 · 위치기반서비스 이용약관 공개 쪽(s430) ─────────
 // LEGAL-BEGIN (tools/embed-legal.py 가 만든다 — 직접 고치지 말고 docs/legal 을 고친 뒤 다시 실행)
-const LEGAL_DOCS = {"privacy": "# 길동무 패밀리 개인정보 처리방침\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n{{OP_NAME}}(이하 \"운영자\")는 「개인정보 보호법」 제30조와 「위치정보의 보호 및 이용 등에 관한 법률」(이하 \"위치정보법\")에 따라, \"길동무 패밀리\"(가족구성원용 앱)와 \"길동무\"(부모용 앱)의 가족 기능(이하 \"서비스\")을 이용하는 분의 개인정보와 개인위치정보를 어떻게 처리하는지 알려 드립니다.\n\n## 1. 서비스가 하는 일\n부모(보호자)가 연결한 가족구성원의 휴대폰 위치를 부모에게 보여 주고, 도착·출발·낯선 곳·날씨·배터리 같은 안전 알림과 가족 대화·미션 기능을 제공합니다.\n\n## 2. 처리하는 개인정보와 개인위치정보\n\n| 구분 | 항목 | 처리 목적 | 보유 기간 |\n|---|---|---|---|\n| 가족구성원 위치 | 현재 위치(위도·경도·정확도·시각), 이동 방향 | 부모에게 현재 위치 표시 | 새 위치로 바뀔 때까지(연결을 끊으면 즉시 삭제) |\n| 가족구성원 위치 기록 | 지난 위치 점 | 지난 길 표시, 낯선 곳 판단 | **3일** |\n| 지난 길 | 출발~도착 경로 | 지난 경로 보기 | **7일 · 최대 10개** |\n| 머문 곳 | 30분 넘게 머문 위치 | 낯선 곳 알림 판단 | **30일 · 최대 200개** |\n| 이벤트 | 도착·출발·알림 기록 | 부모에게 알림 기록 표시 | **3일 · 최대 150개** |\n| 동네 이름 | 가족구성원 기기가 위치로 알아낸 시·동 이름 | 부모 화면에 동네 표시 | 위치와 함께(새 위치로 바뀔 때까지) |\n| 기기 상태 | 배터리 잔량·충전 여부 | 배터리 부족 알림 | 최신 값만 보관 |\n| 위치 권한 상태 | 휴대폰의 위치 권한·위치 기능이 켜져 있는지(꺼짐 · 대략적인 위치만 · 앱 사용 중에만) | 위치가 오지 않는 까닭을 보호자에게 안내 | 최신 값만 보관(연결을 끊으면 즉시 삭제) |\n| 의견 | '의견 보내기'에 적은 글, 앱 버전, 보낸 시각(기기 번호는 저장하지 않음. 하루에 보낸 수를 세려고 날마다 바뀌는 되돌릴 수 없는 표시만 둠) | 문의 확인, 서비스 개선 | **1년** |\n| 긴급 호출·데리러 와줘 | 가족구성원이 누른 종류, 누른 시각, 그때의 위치와 가까운 장소 이름 | 보호자에게 알림 | **7일** |\n| 장소 등록 | 부모가 등록한 장소 이름·위치·시각 | 도착·출발 알림 | 부모가 삭제하거나 연결을 끊을 때까지 |\n| 대화 | 가족 대화 글 | 가족 소통 | **7일 · 최대 300개** |\n| 미션·응원문구 | 미션, 응원문구 | 가족 소통 | 최대 100개(미션) · 연결을 끊을 때까지 |\n| 법정대리인 확인 | 보호자 기기 번호, 확인한 시각·버전(\"만 14세 미만이면 법정대리인이며, 가족구성원은 만 13세 이상\" 선언) | 가족구성원 위치를 보기 전 법정대리인 확인 | 보호자 기기가 삭제될 때까지 |\n| 동의 기록 | 가족구성원 기기 번호, 동의 버전·시각 | 보호자·가족구성원 동의 증빙 | 약 400일 |\n| 위치 이용·제공 사실 | 시각, 가족구성원 기기 번호, 보호자 기기 번호, 종류(화면 보기 · 알림). **좌표는 포함하지 않음** | 위치정보법 제16조 의무 이행 | **약 200일(6개월 이상)** — 연결을 끊어도 이 기간은 보관 |\n| 구독 정보 | 구글 Play 구매 토큰, 구독 상태, 이용 기간이 끝나는 시각, 보호자 기기 번호 | 유료 기능(가족구성원 실시간 위치 보기) 이용 자격 확인 | 구독이 끝난 뒤 약 13개월(분쟁·문의 대응) 후 삭제 |\n| 이용 통계 | 날짜별 가입·연결·확인·호출·구독 **횟수**(누가 했는지는 남기지 않음) | 서비스 개선과 운영 | 개인을 식별할 수 없는 통계로 보관 |\n| 기기 식별 | 서비스가 만든 임의의 기기 번호·비밀키, 푸시 알림 토큰 | 기기 연결·알림 전송 | 연결을 끊을 때까지 |\n| 부모가 입력한 주소 | 장소 등록 때 검색한 주소·장소 이름 | 지도 위치 찾기 | 등록 작업 중에만 임시 보관(등록·취소 시 삭제, 쓰다 만 것은 1일 뒤 삭제) |\n\n- 이름, 전화번호, 이메일, 사진 같은 직접 식별정보는 **수집하지 않습니다**. (별명은 보호자가 정하는 이름입니다.)\n- 광고 식별자는 사용하지 않으며, 광고·분석 SDK를 넣지 않습니다.\n\n- **만 13세 이상**만 이용할 수 있습니다. 만 14세 미만 가족구성원은 법정대리인(보호자)의 동의가 필요하며, 가족구성원 위치를 보기 전에 앱에서 이를 확인합니다. 확인 전에는 위치·알림이 보호자에게 제공되지 않습니다.\n\n## 3. 위치를 보내는 주기\n- 평소: 멈춰 있으면 약 5분마다 보냅니다. 움직이는 동안에는 실제로 지나간 길을 보여 주기 위해 약 5초마다 위치를 기록해 약 1분마다 모아 보내며, 통신이 안 되면 휴대폰에 최대 24시간 두었다가 다시 연결될 때 보냅니다(위치 공유를 끄거나 연결을 끊으면 휴대폰에 남은 기록도 지웁니다). 오래 가만히 있고 등록한 장소·약속과 멀리 떨어져 있으면 배터리를 아끼기 위해 약 8분마다 보낼 수 있습니다.\n- **긴급 호출·데리러 와줘**를 누른 뒤 30분 동안은 보호자가 지도를 보지 않아도 빠른 주기(2.5~15초)로 보냅니다.\n- **보호자가 지도를 보고 있는 동안**: 2.5~15초마다 보내 실시간처럼 보여 줍니다(보호자가 화면을 닫으면 곧 평소로 돌아갑니다). 이때 가족구성원 앱의 맨 위 줄과 알림에 \"부모님이 지금 내 위치를 보고 있어요\"가 표시됩니다.\n\n## 4. 개인정보를 제3자에게 제공하는 경우\n- 가족구성원의 위치는 **연결된 보호자에게만** 제공됩니다. 그 밖의 제3자에게 제공하지 않습니다. (법령에 따른 요청이 있는 경우는 제외)\n\n## 5. 처리 위탁 및 국외 이전\n서비스 운영을 위해 아래 사업자의 서비스를 사용합니다. 아래 사업자의 서버는 국외에 있을 수 있습니다.\n\n| 수탁자 | 위탁 업무 | 이전되는 항목 | 비고 |\n|---|---|---|---|\n| Cloudflare, Inc. | 서버 운영, 데이터베이스 보관 | 2항의 서버 보관 항목 전체 | 국외 처리 가능 |\n| Google LLC (Firebase Cloud Messaging) | 푸시 알림 전송 | 푸시 토큰, 알림 문구 | 국외 처리 가능 |\n| Google LLC (Google Play 결제 · Play Developer API) | 유료 구독 결제 처리, 구독 확인 | 구매 토큰(운영자 서버가 구글에 확인) | 카드 등 결제 정보는 구글이 처리하며 운영자는 받지 않습니다. 국외 처리 가능 |\n| Open-Meteo | 날씨·대기질 조회 | 대략의 위치(좌표, 소수 2자리 · 약 1km 단위) | 개인 식별 정보 없음 |\n| OpenFreeMap / OpenStreetMap | 지도 이미지 | 보고 있는 지도 범위 | 개인 식별 정보 없음 |\n| Kakao (로컬 API, 운영자 서버 경유) | 주소·장소 검색 | 검색어 | 보호자가 장소 등록 때 검색한 때만. 같은 검색을 빠르게 하려고 운영자 서버가 검색어와 결과를 최대 90일 임시 저장할 수 있으며, 이용자 식별 정보는 함께 저장하지 않습니다 |\n| 기기 운영체제(안드로이드 위치 변환 기능) | 가족구성원 기기가 위치로 동네 이름을 알아내는 기능 | 기기 안에서 처리되며, 기기 제조사·구글 서비스로 위치가 전달될 수 있습니다 | 운영자 서버를 거치지 않음 |\n\n## 6. 보호자와 가족구성원의 권리\n- 보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치·경로·머문 곳·장소·대화·미션·알림 기록이 **즉시 삭제**됩니다(법정 보관 대상인 6항의 이용·제공 사실 자료는 제외).\n- 가족구성원은 가족구성원 앱 설정에서 위치 공유를 끄거나 동의를 철회할 수 있습니다.\n- 만 14세 미만 가족구성원의 개인정보는 법정대리인(보호자)의 동의를 받아 처리하며, 서비스는 가족구성원 본인의 동의도 함께 받습니다.\n- 열람·정정·삭제·처리정지 요청은 아래 연락처로 하실 수 있습니다. 10일 안에 답변드립니다.\n- 개인위치정보의 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 위치정보법 제16조에 따라 약 200일 보관합니다. 연결을 끊거나 삭제를 요청하셔도 이 자료는 법정 기간 동안 남습니다.\n\n## 7. 파기\n보유 기간이 지나거나 목적을 이룬 개인정보는 지체 없이 삭제합니다. 서버는 10분마다 기간이 지난 기록을 지웁니다. 삭제된 정보는 복구하지 않습니다.\n\n## 8. 안전성 확보 조치\n- 기기와 서버 사이의 통신은 암호화(HTTPS)합니다.\n- 기기별 비밀키로 요청을 확인하고, 연결된 보호자만 해당 가족구성원의 정보를 볼 수 있습니다.\n- 기록은 위 기간이 지나면 자동으로 지웁니다.\n\n## 9. 개인정보 보호책임자 및 문의\n- 책임자: {{OP_MGR}}\n- 연락처: {{OP_CONTACT}}\n- 침해 신고·상담: 개인정보침해신고센터 (privacy.kisa.or.kr, 118), 개인정보분쟁조정위원회 (kopico.go.kr, 1833-6972)\n\n## 10. 변경\n이 방침이 바뀌면 시행 7일 전에 앱과 {{LEGAL_URL}}에 알립니다. 수집 항목이나 위치 보고 방식이 달라지는 중요한 변경은 보호자와 가족구성원의 동의를 다시 받습니다.\n", "terms": "# 길동무 패밀리 위치기반서비스 이용약관\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n## 제1조 (목적)\n이 약관은 {{OP_NAME}}가 제공하는 길동무 패밀리 서비스(이하 \"서비스\")의 이용과 관련해 운영자와 이용자(보호자·가족구성원)의 권리와 의무를 정합니다.\n\n## 제2조 (용어)\n1. \"보호자\": 가족구성원을 보호할 법적 권한이 있는 사람으로, 가족구성원 휴대폰과 연결한 사람.\n2. \"가족구성원\": 길동무 패밀리 앱을 쓰며 위치를 알리는 사람.\n3. \"개인위치정보\": 가족구성원의 위치(위도·경도·시각)에 관한 정보.\n4. \"위치기반서비스\": 개인위치정보를 이용해 제공하는 이 서비스의 기능 일체.\n\n## 제3조 (서비스 내용)\n1. 가족구성원의 현재 위치와 지난 길 보기\n2. 장소 등록과 도착·출발·낯선 곳·날씨·배터리 알림, 긴급 호출·데리러 와줘\n3. 가족 대화, 미션, 응원문구\n\n## 제3조의2 (유료 구독)\n1. 가족구성원 앱, 긴급 호출·데리러 와줘 알림은 구독과 관계없이 무료입니다. 보호자 앱에서 가족구성원의 실시간 위치를 보는 기능은 유료 구독이 필요할 수 있습니다. 유료로 바뀌는 시점은 앱과 이 약관으로 미리 알립니다.\n2. 요금은 월 2,900원(부가가치세 포함)이며, 한 달 단위로 결제되는 정기결제입니다(연 단위 요금제는 없습니다). 처음 구독하면 14일 무료 체험이 주어질 수 있으며, **체험 기간이 끝나기 전에 해지하지 않으면 월 2,900원이 자동으로 결제되고 이후 매달 갱신됩니다.**\n3. 결제·해지·환불은 구글 Play 의 정기결제 정책과 구글 Play 설정 > 정기결제에서 처리합니다. 해지해도 이미 결제한 이용 기간이 끝날 때까지는 계속 쓸 수 있습니다.\n4. 운영자는 구독 확인을 위해 구글에서 받은 구매 토큰과 이용 기간만 보관하며 카드 등 결제 정보는 받지 않습니다. 같은 구글 계정으로 다른 기기에서 '구매 복원'을 할 수 있습니다.\n5. 청약철회와 환불은 「전자상거래 등에서의 소비자보호에 관한 법률」과 구글 Play 의 환불 정책에 따릅니다.\n\n## 제4조 (이용 자격과 동의)\n1. 만 14세 미만 가족구성원의 위치를 보는 보호자는 그 가족구성원의 법정대리인(친권자·후견인)이어야 합니다. 가족구성원 위치를 보기 전에 앱에서 \"(만 14세 미만이면) 법정대리인이며 가족구성원은 만 13세 이상이고, 가족구성원에게 알렸다\"는 사항을 확인하며, 확인한 시각이 기록됩니다. 사실과 다르면 이용이 제한되고 그 책임은 보호자에게 있습니다.\n2. 가족구성원 앱을 처음 켤 때 **보호자의 동의와 가족구성원 본인의 동의를 모두** 받습니다. 둘 중 하나라도 없으면 위치 공유는 시작되지 않습니다.\n3. 서비스는 **만 13세 이상**의 가족구성원만 이용할 수 있습니다. 만 12세 이하에 대해서는 제공하지 않습니다.\n4. 동의는 설정에서 언제든지 철회할 수 있습니다. 일부(예: 제3자 제공)만 철회할 수도 있습니다.\n\n## 제5조 (개인위치정보의 수집·이용·제공)\n1. 수집 방법: 가족구성원 휴대폰의 위치 센서(GPS 등)로 앱이 직접 측정합니다.\n2. 이용 목적: 연결된 보호자에게 가족구성원 위치를 보여 주고 안전 알림을 보내기 위해서입니다. 다른 목적으로 쓰지 않습니다.\n3. 제공: 가족구성원이 연결한 보호자에게만 제공합니다. 제공할 때마다 가족구성원 앱의 맨 위 줄과 알림으로 \"부모님이 지금 내 위치를 보고 있어요\"를 알립니다.\n4. 보유: 개인정보 처리방침에 적은 기간이 지나면 지웁니다.\n5. 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 법령에 따라 약 200일 보관합니다.\n\n## 제6조 (보호자의 의무)\n1. 가족구성원의 안전을 위한 목적으로만 서비스를 사용하고, 가족구성원이 아닌 사람(배우자·연인·직장 동료 등)의 위치를 몰래 확인하는 데 쓰지 않습니다.\n2. 가족구성원의 나이와 성숙도에 맞게 위치 확인의 이유와 방식을 가족구성원과 이야기합니다.\n3. 얻은 위치정보를 제3자에게 공개·전달하지 않습니다.\n\n## 제7조 (운영자의 의무)\n1. 개인위치정보를 목적 밖에 쓰거나 동의 없이 제3자에게 제공하지 않습니다.\n2. 개인위치정보를 안전하게 지키기 위해 기술적·관리적 조치를 합니다.\n3. 개인위치정보 관련 불만·요청은 {{OP_CONTACT}}에서 받고 신속히 처리합니다.\n\n## 제8조 (서비스의 한계)\n1. 위치는 GPS·네트워크 상태에 따라 오차가 있거나 늦을 수 있습니다.\n2. 서비스는 안전을 돕는 보조 수단이며, 사고·실종 등 긴급 상황에서는 **112·119에 먼저 신고**해야 합니다.\n3. 휴대폰 꺼짐·절전·권한 거부·통신 불량으로 위치가 오지 않을 수 있습니다.\n\n## 제9조 (서비스 중단·종료)\n운영자는 점검·장애·사업 사정으로 서비스를 중단할 수 있으며, 미리 알립니다. 종료할 때는 30일 전에 알리고 자료를 지웁니다.\n\n## 제10조 (연결 해제와 탈퇴)\n보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치 관련 자료가 즉시 삭제됩니다.\n\n## 제11조 (손해배상·면책)\n운영자의 고의·과실로 이용자에게 손해가 생기면 법령에 따라 배상합니다. 천재지변·통신사 장애 등 운영자가 통제할 수 없는 사유는 책임이 제한됩니다.\n\n## 제12조 (분쟁 해결)\n위치정보와 관련한 분쟁은 방송미디어통신위원회 또는 개인정보분쟁조정위원회에 조정을 신청할 수 있습니다. 관할 법원은 민사소송법에 따릅니다.\n\n## 부칙\n이 약관은 {{LEGAL_DATE}}부터 시행합니다.\n"};
+const LEGAL_DOCS = {"privacy": "# 길동무 패밀리 개인정보 처리방침\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n{{OP_NAME}}(이하 \"운영자\")는 「개인정보 보호법」 제30조와 「위치정보의 보호 및 이용 등에 관한 법률」(이하 \"위치정보법\")에 따라, \"길동무 패밀리\"(가족구성원용 앱)와 \"길동무\"(부모용 앱)의 가족 기능(이하 \"서비스\")을 이용하는 분의 개인정보와 개인위치정보를 어떻게 처리하는지 알려 드립니다.\n\n## 1. 서비스가 하는 일\n부모(보호자)가 연결한 가족구성원의 휴대폰 위치를 부모에게 보여 주고, 도착·출발·낯선 곳·날씨·배터리 같은 안전 알림과 가족 대화·미션 기능을 제공합니다.\n\n## 2. 처리하는 개인정보와 개인위치정보\n\n| 구분 | 항목 | 처리 목적 | 보유 기간 |\n|---|---|---|---|\n| 가족구성원 위치 | 현재 위치(위도·경도·정확도·시각), 이동 방향 | 부모에게 현재 위치 표시 | 새 위치로 바뀔 때까지(연결을 끊으면 즉시 삭제) |\n| 가족구성원 위치 기록 | 지난 위치 점 | 지난 길 표시, 낯선 곳 판단 | **3일** |\n| 지난 길 | 출발~도착 경로와 지나간 시각 | 지난 경로 보기 | **7일 · 최대 60개** |\n| 머문 곳 | 30분 넘게 머문 위치 | 낯선 곳 알림 판단 | **30일 · 최대 200개** |\n| 이벤트 | 도착·출발·알림 기록 | 부모에게 알림 기록 표시 | **3일 · 최대 150개** |\n| 동네 이름 | 가족구성원 기기가 위치로 알아낸 시·동 이름 | 부모 화면에 동네 표시 | 위치와 함께(새 위치로 바뀔 때까지) |\n| 기기 상태 | 배터리 잔량·충전 여부 | 배터리 부족 알림 | 최신 값만 보관 |\n| 위치 권한 상태 | 휴대폰의 위치 권한·위치 기능이 켜져 있는지(꺼짐 · 대략적인 위치만 · 앱 사용 중에만) | 위치가 오지 않는 까닭을 보호자에게 안내 | 최신 값만 보관(연결을 끊으면 즉시 삭제) |\n| 보호자 휴대폰의 알림 상태 | 알림이 켜져 있는지(켜짐 · 꺼짐) | 긴급 호출 알림이 가지 않는 때를 가족구성원에게 안내 | 최신 값만 보관(연결된 동안) |\n| 의견 | '의견 보내기'에 적은 글, 앱 버전, 보낸 시각(기기 번호는 저장하지 않음. 하루에 보낸 수를 세려고 날마다 바뀌는 되돌릴 수 없는 표시만 둠) | 문의 확인, 서비스 개선 | **1년** |\n| 긴급 호출·데리러 와줘 | 가족구성원이 누른 종류, 누른 시각, 그때의 위치와 가까운 장소 이름 | 보호자에게 알림 | **7일** |\n| 장소 등록 | 부모가 등록한 장소 이름·위치·시각 | 도착·출발 알림 | 부모가 삭제하거나 연결을 끊을 때까지 |\n| 대화 | 가족 대화 글 | 가족 소통 | **7일 · 최대 300개** |\n| 미션·응원문구 | 미션, 응원문구 | 가족 소통 | 최대 100개(미션) · 연결을 끊을 때까지 |\n| 법정대리인 확인 | 보호자 기기 번호, 확인한 시각·버전(\"만 14세 미만이면 법정대리인이며, 가족구성원은 만 13세 이상\" 선언) | 가족구성원 위치를 보기 전 법정대리인 확인 | 보호자 기기가 삭제될 때까지 |\n| 동의 기록 | 가족구성원 기기 번호, 동의 버전·시각 | 보호자·가족구성원 동의 증빙 | 약 400일 |\n| 위치 이용·제공 사실 | 시각, 가족구성원 기기 번호, 보호자 기기 번호, 종류(화면 보기 · 알림). **좌표는 포함하지 않음** | 위치정보법 제16조 의무 이행 | **약 200일(6개월 이상)** — 연결을 끊어도 이 기간은 보관 |\n| 구독 정보 | 구글 Play 구매 토큰, 구독 상태, 이용 기간이 끝나는 시각, 보호자 기기 번호 | 유료 기능(가족구성원 실시간 위치 보기) 이용 자격 확인 | 구독이 끝난 뒤 약 13개월(분쟁·문의 대응) 후 삭제 |\n| 이용 통계 | 날짜별 가입·연결·확인·호출·구독 **횟수**(누가 했는지는 남기지 않음) | 서비스 개선과 운영 | 개인을 식별할 수 없는 통계로 보관 |\n| 기기 식별 | 서비스가 만든 임의의 기기 번호·비밀키, 푸시 알림 토큰 | 기기 연결·알림 전송 | 연결을 끊을 때까지 |\n| 부모가 입력한 주소 | 장소 등록 때 검색한 주소·장소 이름 | 지도 위치 찾기 | 등록 작업 중에만 임시 보관(등록·취소 시 삭제, 쓰다 만 것은 1일 뒤 삭제) |\n\n- 이름, 전화번호, 이메일, 사진 같은 직접 식별정보는 **수집하지 않습니다**. (별명은 보호자가 정하는 이름입니다.)\n- 광고 식별자는 사용하지 않으며, 광고·분석 SDK를 넣지 않습니다.\n\n- **만 13세 이상**만 이용할 수 있습니다. 만 14세 미만 가족구성원은 법정대리인(보호자)의 동의가 필요하며, 가족구성원 위치를 보기 전에 앱에서 이를 확인합니다. 확인 전에는 위치·알림이 보호자에게 제공되지 않습니다.\n\n## 3. 위치를 보내는 주기\n- 평소: 멈춰 있으면 약 5분마다 보냅니다. 움직이는 동안에는 실제로 지나간 길을 보여 주기 위해 약 5초마다 위치를 기록해 약 1분마다 모아 보내며, 통신이 안 되면 휴대폰에 최대 24시간 두었다가 다시 연결될 때 보냅니다(위치 공유를 끄거나 연결을 끊으면 휴대폰에 남은 기록도 지웁니다). 오래 가만히 있고 등록한 장소·약속과 멀리 떨어져 있으면 배터리를 아끼기 위해 약 8분마다 보낼 수 있습니다.\n- **긴급 호출·데리러 와줘**를 누른 뒤 30분 동안은 보호자가 지도를 보지 않아도 빠른 주기(2.5~15초)로 보냅니다.\n- **보호자가 지도를 보고 있는 동안**: 2.5~15초마다 보내 실시간처럼 보여 줍니다(보호자가 화면을 닫으면 곧 평소로 돌아갑니다). 이때 가족구성원 앱의 맨 위 줄과 알림에 \"부모님이 지금 내 위치를 보고 있어요\"가 표시됩니다.\n\n## 4. 개인정보를 제3자에게 제공하는 경우\n- 가족구성원의 위치는 **연결된 보호자에게만** 제공됩니다. 그 밖의 제3자에게 제공하지 않습니다. (법령에 따른 요청이 있는 경우는 제외)\n\n## 5. 처리 위탁 및 국외 이전\n서비스 운영을 위해 아래 사업자의 서비스를 사용합니다. 아래 사업자의 서버는 국외에 있을 수 있습니다.\n\n| 수탁자 | 위탁 업무 | 이전되는 항목 | 비고 |\n|---|---|---|---|\n| Cloudflare, Inc. | 서버 운영, 데이터베이스 보관 | 2항의 서버 보관 항목 전체 | 국외 처리 가능 |\n| Google LLC (Firebase Cloud Messaging) | 푸시 알림 전송 | 푸시 토큰, 알림 문구 | 국외 처리 가능 |\n| Google LLC (Google Play 결제 · Play Developer API) | 유료 구독 결제 처리, 구독 확인 | 구매 토큰(운영자 서버가 구글에 확인) | 카드 등 결제 정보는 구글이 처리하며 운영자는 받지 않습니다. 국외 처리 가능 |\n| Open-Meteo | 날씨·대기질 조회 | 대략의 위치(좌표, 소수 2자리 · 약 1km 단위) | 개인 식별 정보 없음 |\n| OpenFreeMap / OpenStreetMap | 지도 이미지 | 보고 있는 지도 범위 | 개인 식별 정보 없음 |\n| Kakao (로컬 API, 운영자 서버 경유) | 주소·장소 검색 | 검색어 | 보호자가 장소 등록 때 검색한 때만. 같은 검색을 빠르게 하려고 운영자 서버가 검색어와 결과를 최대 90일 임시 저장할 수 있으며, 이용자 식별 정보는 함께 저장하지 않습니다 |\n| 기기 운영체제(안드로이드 위치 변환 기능) | 가족구성원 기기가 위치로 동네 이름을 알아내는 기능 | 기기 안에서 처리되며, 기기 제조사·구글 서비스로 위치가 전달될 수 있습니다 | 운영자 서버를 거치지 않음 |\n\n## 6. 보호자와 가족구성원의 권리\n- 보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치·경로·머문 곳·장소·대화·미션·알림 기록이 **즉시 삭제**됩니다(법정 보관 대상인 6항의 이용·제공 사실 자료는 제외).\n- 가족구성원은 가족구성원 앱 설정에서 위치 공유를 끄거나 동의를 철회할 수 있습니다.\n- 만 14세 미만 가족구성원의 개인정보는 법정대리인(보호자)의 동의를 받아 처리하며, 서비스는 가족구성원 본인의 동의도 함께 받습니다.\n- 열람·정정·삭제·처리정지 요청은 아래 연락처로 하실 수 있습니다. 10일 안에 답변드립니다.\n- 개인위치정보의 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 위치정보법 제16조에 따라 약 200일 보관합니다. 연결을 끊거나 삭제를 요청하셔도 이 자료는 법정 기간 동안 남습니다.\n\n## 7. 파기\n보유 기간이 지나거나 목적을 이룬 개인정보는 지체 없이 삭제합니다. 서버는 10분마다 기간이 지난 기록을 지웁니다. 삭제된 정보는 복구하지 않습니다.\n\n## 8. 안전성 확보 조치\n- 기기와 서버 사이의 통신은 암호화(HTTPS)합니다.\n- 기기별 비밀키로 요청을 확인하고, 연결된 보호자만 해당 가족구성원의 정보를 볼 수 있습니다.\n- 기록은 위 기간이 지나면 자동으로 지웁니다.\n\n## 9. 개인정보 보호책임자 및 문의\n- 책임자: {{OP_MGR}}\n- 연락처: {{OP_CONTACT}}\n- 침해 신고·상담: 개인정보침해신고센터 (privacy.kisa.or.kr, 118), 개인정보분쟁조정위원회 (kopico.go.kr, 1833-6972)\n\n## 10. 변경\n이 방침이 바뀌면 시행 7일 전에 앱과 {{LEGAL_URL}}에 알립니다. 수집 항목이나 위치 보고 방식이 달라지는 중요한 변경은 보호자와 가족구성원의 동의를 다시 받습니다.\n", "terms": "# 길동무 패밀리 위치기반서비스 이용약관\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n## 제1조 (목적)\n이 약관은 {{OP_NAME}}가 제공하는 길동무 패밀리 서비스(이하 \"서비스\")의 이용과 관련해 운영자와 이용자(보호자·가족구성원)의 권리와 의무를 정합니다.\n\n## 제2조 (용어)\n1. \"보호자\": 가족구성원을 보호할 법적 권한이 있는 사람으로, 가족구성원 휴대폰과 연결한 사람.\n2. \"가족구성원\": 길동무 패밀리 앱을 쓰며 위치를 알리는 사람.\n3. \"개인위치정보\": 가족구성원의 위치(위도·경도·시각)에 관한 정보.\n4. \"위치기반서비스\": 개인위치정보를 이용해 제공하는 이 서비스의 기능 일체.\n\n## 제3조 (서비스 내용)\n1. 가족구성원의 현재 위치와 지난 길 보기\n2. 장소 등록과 도착·출발·낯선 곳·날씨·배터리 알림, 긴급 호출·데리러 와줘\n3. 가족 대화, 미션, 응원문구\n\n## 제3조의2 (유료 구독)\n1. 가족구성원 앱, 긴급 호출·데리러 와줘 알림은 구독과 관계없이 무료입니다. 보호자 앱에서 가족구성원의 실시간 위치를 보는 기능은 유료 구독이 필요할 수 있습니다. 유료로 바뀌는 시점은 앱과 이 약관으로 미리 알립니다.\n2. 요금은 월 2,900원(부가가치세 포함)이며, 한 달 단위로 결제되는 정기결제입니다(연 단위 요금제는 없습니다). 처음 구독하면 14일 무료 체험이 주어질 수 있으며, **체험 기간이 끝나기 전에 해지하지 않으면 월 2,900원이 자동으로 결제되고 이후 매달 갱신됩니다.**\n3. 결제·해지·환불은 구글 Play 의 정기결제 정책과 구글 Play 설정 > 정기결제에서 처리합니다. 해지해도 이미 결제한 이용 기간이 끝날 때까지는 계속 쓸 수 있습니다.\n4. 운영자는 구독 확인을 위해 구글에서 받은 구매 토큰과 이용 기간만 보관하며 카드 등 결제 정보는 받지 않습니다. 같은 구글 계정으로 다른 기기에서 '구매 복원'을 할 수 있습니다.\n5. 청약철회와 환불은 「전자상거래 등에서의 소비자보호에 관한 법률」과 구글 Play 의 환불 정책에 따릅니다.\n\n## 제4조 (이용 자격과 동의)\n1. 만 14세 미만 가족구성원의 위치를 보는 보호자는 그 가족구성원의 법정대리인(친권자·후견인)이어야 합니다. 가족구성원 위치를 보기 전에 앱에서 \"(만 14세 미만이면) 법정대리인이며 가족구성원은 만 13세 이상이고, 가족구성원에게 알렸다\"는 사항을 확인하며, 확인한 시각이 기록됩니다. 사실과 다르면 이용이 제한되고 그 책임은 보호자에게 있습니다.\n2. 가족구성원 앱을 처음 켤 때 **보호자의 동의와 가족구성원 본인의 동의를 모두** 받습니다. 둘 중 하나라도 없으면 위치 공유는 시작되지 않습니다.\n3. 서비스는 **만 13세 이상**의 가족구성원만 이용할 수 있습니다. 만 12세 이하에 대해서는 제공하지 않습니다.\n4. 동의는 설정에서 언제든지 철회할 수 있습니다. 일부(예: 제3자 제공)만 철회할 수도 있습니다.\n\n## 제5조 (개인위치정보의 수집·이용·제공)\n1. 수집 방법: 가족구성원 휴대폰의 위치 센서(GPS 등)로 앱이 직접 측정합니다.\n2. 이용 목적: 연결된 보호자에게 가족구성원 위치를 보여 주고 안전 알림을 보내기 위해서입니다. 다른 목적으로 쓰지 않습니다.\n3. 제공: 가족구성원이 연결한 보호자에게만 제공합니다. 제공할 때마다 가족구성원 앱의 맨 위 줄과 알림으로 \"부모님이 지금 내 위치를 보고 있어요\"를 알립니다.\n4. 보유: 개인정보 처리방침에 적은 기간이 지나면 지웁니다.\n5. 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 법령에 따라 약 200일 보관합니다.\n\n## 제6조 (보호자의 의무)\n1. 가족구성원의 안전을 위한 목적으로만 서비스를 사용하고, 가족구성원이 아닌 사람(배우자·연인·직장 동료 등)의 위치를 몰래 확인하는 데 쓰지 않습니다.\n2. 가족구성원의 나이와 성숙도에 맞게 위치 확인의 이유와 방식을 가족구성원과 이야기합니다.\n3. 얻은 위치정보를 제3자에게 공개·전달하지 않습니다.\n\n## 제7조 (운영자의 의무)\n1. 개인위치정보를 목적 밖에 쓰거나 동의 없이 제3자에게 제공하지 않습니다.\n2. 개인위치정보를 안전하게 지키기 위해 기술적·관리적 조치를 합니다.\n3. 개인위치정보 관련 불만·요청은 {{OP_CONTACT}}에서 받고 신속히 처리합니다.\n\n## 제8조 (서비스의 한계)\n1. 위치는 GPS·네트워크 상태에 따라 오차가 있거나 늦을 수 있습니다.\n2. 서비스는 안전을 돕는 보조 수단이며, 사고·실종 등 긴급 상황에서는 **112·119에 먼저 신고**해야 합니다.\n3. 휴대폰 꺼짐·절전·권한 거부·통신 불량으로 위치가 오지 않을 수 있습니다.\n\n## 제9조 (서비스 중단·종료)\n운영자는 점검·장애·사업 사정으로 서비스를 중단할 수 있으며, 미리 알립니다. 종료할 때는 30일 전에 알리고 자료를 지웁니다.\n\n## 제10조 (연결 해제와 탈퇴)\n보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치 관련 자료가 즉시 삭제됩니다.\n\n## 제11조 (손해배상·면책)\n운영자의 고의·과실로 이용자에게 손해가 생기면 법령에 따라 배상합니다. 천재지변·통신사 장애 등 운영자가 통제할 수 없는 사유는 책임이 제한됩니다.\n\n## 제12조 (분쟁 해결)\n위치정보와 관련한 분쟁은 방송미디어통신위원회 또는 개인정보분쟁조정위원회에 조정을 신청할 수 있습니다. 관할 법원은 민사소송법에 따릅니다.\n\n## 부칙\n이 약관은 {{LEGAL_DATE}}부터 시행합니다.\n"};
 // LEGAL-END
 const escH = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const inlineMd = (t) => escH(t).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -2020,14 +2146,35 @@ async function handle(req, env, url) {
       const nl = await DB.prepare('SELECT (SELECT COUNT(*) FROM links WHERE cid=?) n, l.la la,l.lo lo,l.acc acc,l.t t,l.dn dn,l.hp hp,l.ap ap,l.mva mva,l.mvo mvo,l.mvt mvt,l.bt bt,l.mt mt,l.ha ha,l.hb hb,l.hat hat FROM (SELECT 1) x LEFT JOIN loc l ON l.cid=?').bind(cid, cid).first();          // s424: 연결 수 + 이전 위치를 한 번에(결과는 같고 DB 호출만 1번 적게)
       const n = nl ? nl.n : 0;
       const last = n > 0 && nl && nl.t != null ? nl : null;
-      let mtNow = last ? last.mt : 0;
+      let mtNow = last ? last.mt : 0, lateIn = 0;
       if (n > 0 && Array.isArray(body.tr) && body.tr.length) {          // s587: 지나간 길 — 아래에서 '거의 같은 자리'로 일찍 답하기 전에 먼저 담는다(통신이 끊겼다 한꺼번에 와도 시각대로). 다시 보낸 점은 시각으로 거른다
         const lt = (await DB.prepare('SELECT MAX(t1) m FROM trk WHERE cid=?').bind(cid).first() || {}).m || 0, k = trkClean(body.tr, body.tn, now, lt);
-        if (k) await DB.prepare('INSERT INTO trk(cid,t0,t1,pts) VALUES(?,?,?,?)').bind(cid, k.t0, k.t1, k.pts).run();
+        if (k) {
+          const w = await DB.prepare('INSERT OR IGNORE INTO trk(cid,t0,t1,pts) VALUES(?,?,?,?)').bind(cid, k.t0, k.t1, k.pts).run();
+          if (!(w && w.meta && w.meta.changes > 0)) {          // s589: 같은 기록이 동시에 들어왔다 — 먼저 담긴 것 뒤의 점만 담는다
+            const l2 = (await DB.prepare('SELECT MAX(t1) m FROM trk WHERE cid=?').bind(cid).first() || {}).m || 0, k2 = trkClean(body.tr, body.tn, now, l2);
+            if (k2) await DB.prepare('INSERT OR IGNORE INTO trk(cid,t0,t1,pts) VALUES(?,?,?,?)').bind(cid, k2.t0, k2.t1, k2.pts).run();
+          }
+          if (k.t0 < now - LATE_MS) lateIn = k.t0;
+        }
+      }
+      // s589: 끊겼던 동안의 길이 늦게 왔다 — 다 올 때까지는 도착 · 멀어짐을 정하지 않고(지금 시각으로 틀리게 알리지 않게), 다 오면 그 길에서 도착한 때를 찾는다. mr = 앱에 남은 점 수(옛 앱은 안 보낸다 → 길 없이 온 보고를 '다 왔다'로 본다)
+      const hadLate = n > 0 && (!lateIn || body.mr === 0) ? ((await DB.prepare('SELECT late FROM rtst WHERE cid=?').bind(cid).first()) || {}).late : 0;
+      const lateDone = (lateIn && body.mr === 0) || (!!hadLate && (body.mr === undefined ? !(Array.isArray(body.tr) && body.tr.length) : body.mr === 0)), lateHold = (lateIn || !!hadLate) && !lateDone;
+      if (lateIn && !lateDone) await DB.prepare('INSERT INTO rtst(cid,dla,dlo,dt,late) VALUES(?,?,?,?,?) ON CONFLICT(cid) DO UPDATE SET late=CASE WHEN rtst.late>0 THEN MIN(rtst.late,excluded.late) ELSE excluded.late END').bind(cid, la, lo, now, lateIn).run();
+      let lt = null;
+      if (lateDone) {
+        await DB.prepare('UPDATE rtst SET late=0 WHERE cid=?').bind(cid).run();
+        try { lt = await lateSweep(env, DB, cid, (await DB.prepare('SELECT id,name,la,lo FROM places WHERE cid=?').bind(cid).all()).results || [], la, lo, now, Math.min(hadLate || now, lateIn || now)); } catch (e) { /* 늦은 도착을 못 찾아도 위치는 받는다 */ }
+        if (lt && last && (lt.here || lt.left.includes(last.ap) || lt.left.includes(last.hp))) {
+          if (lt.here) { last.ap = lt.here; last.hp = lt.here; } else { if (lt.left.includes(last.ap)) last.ap = ''; if (lt.left.includes(last.hp)) last.hp = ''; }
+          await DB.prepare('UPDATE loc SET ap=?,hp=? WHERE cid=?').bind(last.ap || '', last.hp || '', cid).run();
+        }
+        await bump(DB, cid);
       }
       const wch = n > 0 ? await watchOrCall(DB, cid, now) : null;                   // 실시간 보기(s393): 보는 중이면 보고를 촘촘히 받고 응답에 주기 종류를 실어 준다
       const bt = Number.isFinite(+body.bt) && +body.bt >= 0 && +body.bt <= 100 ? Math.round(+body.bt) : -1, ch = body.ch ? 1 : 0;
-      if (last && now - last.t < (wch ? 1200 : 12000) && hav(last.la, last.lo, la, lo) < (wch ? 2 : 8)) return J({ ok: true, linked: n, same: 1, w: watchCode(wch, last.mt, now) });     // 거의 같은 자리 · 방금 보냈다 — 쓰지도 알리지도 않는다
+      if (!lateDone && last && now - last.t < (wch ? 1200 : 12000) && hav(last.la, last.lo, la, lo) < (wch ? 2 : 8)) return J({ ok: true, linked: n, same: 1, w: watchCode(wch, last.mt, now) });     // 거의 같은 자리 · 방금 보냈다 — 쓰지도 알리지도 않는다
       if (last && now - last.t < LOC_POOR_FRESH_MS) {   // 튄 위치 거르기(지도가 갑자기 멀리 갔다 오는 일): ① 방금 받은 것보다 훨씬 부정확한 위치 ② 몇 초 만에 1.5km 넘게 순간이동한 위치는 덮지 않는다(②는 120초 안에 그 근처에서 또 오면 진짜로 본다)
         const dd = hav(last.la, last.lo, la, lo), gap = Math.max(1, (now - last.t) / 1000);
         let skip = acc > LOC_POOR_M && acc > 2 * (last.acc || 0);
@@ -2055,7 +2202,7 @@ async function handle(req, env, url) {
         let pls2 = await tripsSync(DB, cid, now);
         if (!pls2) pls2 = (await DB.prepare('SELECT id,name,la,lo FROM places WHERE cid=?').bind(cid).all()).results || [];          // 기억만 보고 지나간 경우는 예전처럼 직접 읽는다(방금 등록한 장소를 놓치지 않게)
         const trs = await todayTrips(DB, cid, now);
-        const tr = trs.filter((r) => !r.ta && hav(la, lo, r.la, r.lo) <= HERE_M);   // 장소 150m 안에 들어섰다 — 도착 시각 기록
+        const tr = lateHold ? [] : trs.filter((r) => !r.ta && hav(la, lo, r.la, r.lo) <= HERE_M);   // 장소 150m 안에 들어섰다 — 도착 시각 기록
         if (tr.length) await DB.batch(tr.map((r) => DB.prepare('UPDATE trips SET ta=? WHERE id=? AND ta=0').bind(now, r.id)));
         // '뭐하니?' 기록: 등록 장소 150m 안에 들어오거나(근처) 벗어나면(210m 밖 — 흔들림으로 들락거리지 않게), 동네 이름이 바뀌면 한 줄
         const dn = String(body.dn || '').replace(/\s+/g, ' ').trim().slice(0, 20), ohp = last ? last.hp || '' : '', odn = last ? last.dn || '' : '';
@@ -2063,6 +2210,7 @@ async function handle(req, env, url) {
         for (const q of pls2) { const dd = hav(la, lo, q.la, q.lo); if (dd <= HERE_M && dd < bd) { bd = dd; hp = q.id; hn = q.name; } }
         const oq = ohp ? pls2.find((q) => q.id === ohp) : null;
         if (oq && hav(la, lo, oq.la, oq.lo) <= HERE_M + 60) { hp = oq.id; hn = oq.name; }
+        if (lateHold) hp = ohp;
         if (hp !== ohp || (dn && dn !== odn)) lset('dn=?,hp=?', [dn || odn, hp]);
         // 이동 이력: 한 점 쌓기(오차가 큰 위치는 건너뜀) + 많이 움직였으면 '이동 중' 활동 줄
         if (acc <= 150 && !body.tv) {          // tv 1(새 앱)은 길을 따로(tr) 보낸다
@@ -2070,7 +2218,7 @@ async function handle(req, env, url) {
           if (!cr || hav(cr.la, cr.lo, la, lo) >= Math.max(CRUMB_M, acc)) await DB.prepare('INSERT INTO locs(cid,la,lo,t) VALUES(?,?,?,?)').bind(cid, la, lo, now).run();
         }
         let arrNow = false, arrCall = null;                                 // 이번 보고로 도착했다 — 같이 보내려던 '근처에 왔어요' 알림은 건너뛴다
-        if (acc <= 60) {                                                    // 도착: 등록 장소 50m 안(오차 60m 이하인 위치만)에 들어서면 도착 — 80m 넘게 벗어나야 다시 도착할 수 있다
+        if (acc <= 60 && !lateHold) {                                       // 도착: 등록 장소 50m 안(오차 60m 이하인 위치만)에 들어서면 도착 — 80m 넘게 벗어나야 다시 도착할 수 있다
           const oap = last ? last.ap || '' : '';
           let ap = '', an = '', ad = ARR_AUTO_M + 1;
           for (const q of pls2) { const dd = hav(la, lo, q.la, q.lo); if (dd <= ARR_AUTO_M && dd < ad) { ad = dd; ap = q.id; an = q.name; } }
@@ -2089,7 +2237,7 @@ async function handle(req, env, url) {
         if (lcols.length) await DB.prepare('UPDATE loc SET ' + lcols.join(',') + ' WHERE cid=?').bind(...lvals, cid).run();      // s426: 위치 표 갱신을 한 문장으로(예전엔 최대 5번 따로)
         if (arrCall) arrCall();
         let rtSaved = false;
-        if (acc <= 150) { try { rtSaved = await routeStep(env, DB, cid, la, lo, now, last ? last.t : 0, hn || dn || odn); } catch (e) { /* 경로 보관이 위치 저장을 막지 않는다 */ } }
+        if (acc <= 150) { try { rtSaved = await routeStep(env, DB, cid, la, lo, now, last ? last.t : 0, hn || dn || odn, lateHold); } catch (e) { /* 경로 보관이 위치 저장을 막지 않는다 */ } }
         let evd = false;
         if (hp !== ohp) {
           if (hp) { await ev(DB, cid, 'at', hn, now); evd = true; if (!arrNow) later(zoneAlert(env, DB, cid, 'at', hp, hn, now)); }
@@ -2276,7 +2424,7 @@ async function handle(req, env, url) {
     }
     const pid = await auth(req, DB, 'p');
     if (!pid) return bad('인증이 필요해요', 401);
-    if (p === '/p/ft' && m === 'POST') return J(await saveFt(DB, pid, body.tk, now));
+    if (p === '/p/ft' && m === 'POST') return J(await saveFt(DB, pid, body.tk, now, body.en));
     if (p === '/p/sub' && m === 'POST') {         // s431: 앱이 결제 뒤 받은 구매 토큰 — 구글에 직접 물어 확인한다(앱이 보낸 '샀다'는 말은 믿지 않는다)
       if (now - (subLast.get(pid) || 0) < SUB_GAP_MS) return bad('잠시 뒤에 다시 해 주세요', 429);
       subLast.set(pid, now); if (subLast.size > 2000) subLast.clear();
@@ -2359,6 +2507,10 @@ async function handle(req, env, url) {
         ]);
         if (r && r.meta && r.meta.changes > 0) {
           if (c) later(notifyChild(env, DB, cid, ack ? { k: 'callack', title: '길동무 패밀리', body: callAck(c.k), tag: 'callack' } : { k: 'calldone', title: '길동무 패밀리', body: callDone(c.k), tag: 'calldone' }));
+          if (ack && c && c.k === 'sos') later((async () => {          // s589: 긴급 호출은 확인할 때까지 울린다 — 한 분이 확인하면 다른 가족 폰도 멈춘다
+            const os = (await DB.prepare("SELECT d.id id,d.ft ft,l.nm nm FROM links l JOIN devices d ON d.id=l.pid WHERE l.cid=? AND l.pid<>? AND d.ft<>''").bind(cid, pid).all()).results || [];
+            await pushRows(env, DB, os.map((o) => ({ id: o.id, ft: o.ft, data: { k: 'callx', cid, title: '긴급 호출', body: (o.nm || '가족구성원') + '의 긴급 호출을 다른 가족이 확인했어요', tag: 'sos' } })));
+          })());
           await bump(DB, cid);
         }
         return R({ hub: 1, cid });
@@ -2486,6 +2638,12 @@ async function handle(req, env, url) {
       }
       if (v === 'kr.open') return R({ screen: await rtSheet(DB, pid, cid, now, ''), cid, sheet: 'ev' });
       if (v === 'kr.live') { await DB.prepare('UPDATE devices SET rv=0,rvt=0 WHERE id=?').bind(pid).run(); return R({ screen: await hubScreen(DB, pid, cid, now), cid }); }
+      if (/^kr\.d20\d{6}$/.test(v)) {                 // s589: 하루 동안 다닌 길 모두
+        const ds = +v.slice(4);
+        if (!(await rtDay(DB, cid, ds))) return R({ screen: await rtSheet(DB, pid, cid, now, '그날의 경로는 이미 지워졌어요'), cid, sheet: 'ev' });
+        await DB.prepare('UPDATE devices SET rv=?,rvt=? WHERE id=?').bind(-ds, now, pid).run();
+        return R({ screen: await hubScreen(DB, pid, cid, now), cid, close: true });
+      }
       if (/^kr\.\d{1,12}$/.test(v)) {                  // 지난 경로 하나를 골랐다 → 지도에 그린다(10분 동안 · 팝업은 닫는다)
         const rid_ = +v.slice(3), ok = await DB.prepare('SELECT 1 a FROM routes WHERE id=? AND cid=?').bind(rid_, cid).first();
         if (!ok) return R({ screen: await rtSheet(DB, pid, cid, now, '이미 지워진 경로예요'), cid, sheet: 'ev' });
@@ -2644,6 +2802,24 @@ async function handle(req, env, url) {
 }
 
 export { gdScreen };          // s415: 부모 앱이 첫 화면(보호자 확인 팝업)을 통신 없이 바로 띄우려고 이 모양을 복사해 간다 — 시험이 같은지 확인한다
+/** s589: 지난 경로의 시각 핀은 새 길동무(x-ui 2 이상)만 제대로 그린다. 옛 길동무는 핀 글을 네 글자에서 잘라 '09:20' 이 '09:2' 로 보이므로, 옛 앱에는 전처럼 출발 · 도착만(하루 보기의 들른 곳은 번호로) 준다. */
+function oldPins(n) {
+  if (Array.isArray(n)) { n.forEach(oldPins); return; }
+  if (!n || typeof n !== 'object') return;
+  if (n.t === 'tmap' && Array.isArray(n.pts)) {
+    let i = 0;
+    n.pts = n.pts.filter((p) => p.k !== 't' || p.l).map((p) => (p.k === 't' ? { ...p, k: 's', n: String(++i) } : p.k === 'a' || p.k === 'b' ? { ...p, k: 's', n: p.k === 'a' ? '출' : '도' } : p));
+    return;
+  }
+  for (const k in n) oldPins(n[k]);
+}
+async function forOldApp(req, url, res) {
+  if (!/^\/p\/(screen|wait|act)$/.test(url.pathname) || Number(req.headers.get('x-ui') || 0) >= 2 || res.status !== 200 || res.webSocket) return res;
+  const tx = await res.clone().text();
+  if (!/"k":"[tab]"/.test(tx)) return res;
+  const j = JSON.parse(tx); oldPins(j.screen);
+  return new Response(JSON.stringify(j), { status: 200, headers: res.headers });
+}
 export default {
   async scheduled(event, env, ctx) {
     CTX = ctx; ENVG = env;
@@ -2652,7 +2828,8 @@ export default {
   async fetch(req, env, ctx) {
     CTX = ctx; ENVG = env;
     try {
-      return await handle(req, env, new URL(req.url));
+      const url = new URL(req.url);
+      return await forOldApp(req, url, await handle(req, env, url));
     } catch (e) {
       return J({ ok: false, err: 'server', msg: String((e && e.message) || e).slice(0, 200) }, 500);
     }
