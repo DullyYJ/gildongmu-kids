@@ -25,12 +25,20 @@ import java.util.Map;
 public class Push extends FirebaseMessagingService {
     static volatile Context app;
     static volatile boolean fg = false;
-    private static boolean started = false;
+    private static volatile boolean started = false;
+    private static volatile long retryAt = 0L;
+
+    /** s587: 토큰을 못 받았거나 서버에 못 올렸다 — 1분 뒤 다시 한다(전에는 앱을 껐다 켤 때까지 알림이 오지 않았다). */
+    private static void again() {
+        retryAt = System.currentTimeMillis() + 60000L;
+        started = false;
+    }
+
     private static final String CH = "kids_alert2", CH_OLD = "kids_push";
 
     /** 엔진이 1초마다 부른다 — 동의한 뒤 한 번만 토큰을 받아 서버에 올린다(Firebase 설정 파일이 없는 빌드에서는 조용히 건너뛴다). */
     static void ping(boolean consented) {
-        if (!consented || app == null || started) return;
+        if (!consented || app == null || started || System.currentTimeMillis() < retryAt) return;
         started = true;
         Wire.EX.execute(new Runnable() {
             @Override
@@ -41,9 +49,14 @@ public class Push extends FirebaseMessagingService {
                         public void onSuccess(String tk) {
                             upload(tk);
                         }
+                    }).addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+                        @Override
+                        public void onFailure(Exception e) {
+                            again();
+                        }
                     });
                 } catch (Throwable t) {
-                    started = false; // 다음에 다시 시도
+                    again();
                 }
             }
         });
@@ -67,8 +80,9 @@ public class Push extends FirebaseMessagingService {
                     b.put("tk", tk);
                     String res = Kid.call("POST", "/c/ft", b.toString(), id, sec);
                     if (res != null && new JSONObject(res).optBoolean("ok", false)) Core.store.put("ft.up", tk);
+                    else again();
                 } catch (Throwable t) {
-                    // 다음 실행 때 다시 올린다
+                    again();
                 }
             }
         });
@@ -130,6 +144,14 @@ public class Push extends FirebaseMessagingService {
         }
     }
 
+    /** 알림을 누르면 앱을 연다 — go 가 있으면 그 탭(대화 · 퀘스트)으로 바로 간다(s587). */
+    static PendingIntent open(Context c, String go) {
+        Intent it = new Intent(c, MainActivity.class);
+        it.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (!go.isEmpty()) it.putExtra("go", go);
+        return PendingIntent.getActivity(c, go.isEmpty() ? 0 : "chat".equals(go) ? 1 : 2, it, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
     static void show(Context c, String title, String body, String tag) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
@@ -144,9 +166,7 @@ public class Push extends FirebaseMessagingService {
                     .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
             nm.createNotificationChannel(ch);
         }
-        Intent it = new Intent(c, MainActivity.class);
-        it.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent pi = PendingIntent.getActivity(c, 0, it, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent pi = open(c, "chat".equals(tag) ? "chat" : "quest".equals(tag) || "star".equals(tag) ? "quest" : "");
         Notification.Builder nb = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, CH) : new Notification.Builder(c);
         nb.setSmallIcon(c.getApplicationInfo().icon).setContentTitle(title).setContentText(body)
                 .setStyle(new Notification.BigTextStyle().bigText(body)).setAutoCancel(true).setContentIntent(pi).setVisibility(Notification.VISIBILITY_PUBLIC);

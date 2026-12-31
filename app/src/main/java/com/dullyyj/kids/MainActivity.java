@@ -260,8 +260,24 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent it) {
+        super.onNewIntent(it);
+        setIntent(it);
+    }
+
+    /** s587: 대화 · 퀘스트 알림을 눌러 들어왔으면 그 탭을 연다(한 번만). */
+    private void goFromPush() {
+        Intent it = getIntent();
+        String go = it == null ? null : it.getStringExtra("go");
+        if (go == null) return;
+        it.removeExtra("go");
+        if (Core.engine.consented() && ("chat".equals(go) || "quest".equals(go))) act("tab." + go, "");
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        goFromPush();
         Core.engine.setFg(true);
         firstSetup();
         Push.fg = true;

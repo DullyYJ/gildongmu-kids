@@ -109,13 +109,13 @@ await trip(2000);
 let rt = rows('SELECT * FROM routes ORDER BY id');
 chk(rt.length === 1, '2km 걸어 35분 머물면 길 1개가 저장된다');
 chk(rt[0] && rt[0].m >= 1800 && rt[0].m <= 2300, '저장된 길이 ' + (rt[0] && rt[0].m) + 'm (≈2km)');
-const pts0 = rt[0] ? JSON.parse(rt[0].pts) : [];
+const pts0 = rt[0] ? JSON.parse(rt[0].pts).p : [];
 chk(pts0.length >= 2 && pts0.length <= P.RT_PTS, '점 ' + pts0.length + '개(≤' + P.RT_PTS + ')');
 chk(rt[0] && rt[0].t1 > rt[0].t0, '시작·끝 시각 순서');
 
 const trailOf = async () => { const h = await req('GET', '/p/screen?v=hub&cid=' + CID, 'p'); const tm = JSON.stringify(h.screen).match(/"t":"tmap"[^}]*?"line":(\[\[[^"]*?\]\])/); return tm ? JSON.parse(tm[1]).length : 0; };
 chk((await trailOf()) === 0, '길을 닫은 정지에 머무는 동안은 흔적 줄이 없다(s453)');
-await walk(150);                                       // 150m 만 가서
+await walk(200, 100);                                  // 100m 씩 200m 만 가서(s587: 옛 앱의 듬성한 점은 120m 안일 때만 잇는다)
 chk((await trailOf()) >= 2, '출발하면 출발 자리부터 흔적 줄이 새로 그려진다(s453) — ' + (await trailOf()) + '점');
 await stay(35);                                        // 머묾 → 150m 이상이라 저장한다
 chk((await trailOf()) === 0, '10분 넘게 머물러 길이 저장되면 흔적 줄이 지워진다(s453)');
@@ -150,8 +150,8 @@ chk(sheet.ok && sheet.sheet === 'ev' && (sj.match(/"v":"kr\.\d+"/g) || []).lengt
 const first = rt[rt.length - 1];                      // 가장 최근
 const pick = await req('POST', '/p/act', 'p', { v: 'kr.' + first.id, cid: CID });
 const tm = pick.screen.head.find((n) => n.t === 'tmap');
-chk(pick.ok && pick.close === true && tm && tm.line.length >= 2 && tm.pts.length === 2, '고르면 팝업이 닫히고 지도에 그 길(선 + 출발·도착 핀 2개)이 그려진다');
-chk(tm && tm.line.length <= 400, '선은 400점 이하(앱이 받는 한도)');
+chk(pick.ok && pick.close === true && tm && tm.segs.length >= 2 && !tm.line && tm.pts.length === 2, '고르면 팝업이 닫히고 지도에 그 길(출발·도착 핀 2개)이 그려진다 — 3분에 250m 씩 듬성한 옛 앱의 점은 선으로 잇지 않고 점으로만(s587)');
+chk(tm && tm.segs.flat().length <= 400, '선은 400점 이하(앱이 받는 한도)');
 chk(/실시간으로 돌아가기/.test(JSON.stringify(pick.screen.body)), '"실시간으로 돌아가기" 단추가 있다');
 const again = await req('GET', '/p/screen?v=hub&cid=' + CID, 'p');
 chk(again.screen.head.find((n) => n.t === 'tmap').pts.length === 2, '화면을 다시 받아도(긴 대기) 고른 길이 그대로 보인다');

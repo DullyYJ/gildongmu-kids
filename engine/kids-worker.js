@@ -95,7 +95,10 @@ const TRAIL_KEEP = 3 * DAY, TRAIL_MS = 6 * 3600000, MAX_TRAIL = 1500, TRAIL_PTS 
 const RT_KEEP = 10, RT_MIN_M = 150, RT_DWELL_M = 50, RT_DWELL_MS = 10 * 60000, RT_ODD_MS = 30 * 60000, RT_GAP_MS = 20 * 60000, RT_PTS = 300, RT_VIEW_MS = 10 * 60000;
 // 지난 경로는 10개이면서 7일(RT_MAX_AGE)이 지나면 지운다(개인정보: 오래 쌓아 두지 않는다 — DESIGN.md 9장 11번). 머문 곳은 30일(STRANGE_KEEP) · 도착/출발 알림 시각은 하루.
 const RT_MAX_AGE = 7 * 24 * 3600000;
+// s587 (YJ "실제 다닌 길로만 · 출발점과 도착점을 대각선으로 잇지 마라"): 가족구성원 앱이 움직이는 동안 5초마다 잡은 점을 1분치씩 모아 보낸다(/c/loc 의 tr) → trk 표에 한 묶음 = 한 줄로 둔다.
+// 점 모양 [위도, 경도] · 바로 앞 점과 이어지지 않으면 [위도, 경도, 1]. 이어지지 않는 곳은 지도에서 선을 긋지 않는다. 옛 앱의 듬성한 점(locs)은 RT_JOIN_M(120m) 안일 때만 잇는다.
 // ── routes:begin (순수 계산 — 시험이 이 구간을 떼어 돌린다) ──
+const RT_JOIN_M = 120, RT_NEAR_M = 80, TRK_MAX = 400, TRK_OLD_MS = 24 * 3600000;
 /** 정지 상태 한 걸음. st = {dla,dlo,dt,cl,rte,rsa,rso,sn,en}(없으면 null) · lastT = 바로 앞 보고 시각(0 이면 없음) · name = 지금 있는 곳 이름.
  *  돌려주는 값 {st, close} — close = {t1, from:[la,lo]|null, since, sn, en} 이면 '지금까지의 길'을 한 건으로 닫으라는 뜻(점은 호출한 쪽이 since 이후 · t1 이전 기록에서 읽는다). */
 function rtNext(st, la, lo, now, lastT, name, hav) {
@@ -121,40 +124,88 @@ function rtNext(st, la, lo, now, lastT, name, hav) {
 }
 /** 점들의 길이(m) */
 function rtLen(pts, hav) { let m = 0; for (let i = 1; i < pts.length; i++) m += hav(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]); return m; }
-/** 점 간추리기: 직선에서 eps(m) 넘게 벗어난 점만 남기는 Douglas-Peucker, 그래도 max 보다 많으면 eps 를 키워 다시(처음과 끝은 늘 남는다) */
+/** 점 간추리기: 직선에서 eps(m) 넘게 벗어난 점만 남기는 Douglas-Peucker(토막마다 따로), 그래도 max 보다 많으면 eps 를 키워 다시(처음과 끝 · 끊긴 곳의 양쪽 점은 늘 남는다) */
 function rtThin(pts, max) {
   if (pts.length <= max) return pts.slice();
   const k = 111320, c = Math.cos((pts[0][0] * Math.PI) / 180);
   const xy = pts.map((q) => [q[1] * k * c, q[0] * k]);
-  for (let eps = 6; eps < 5000; eps *= 1.6) {
-    const keep = new Uint8Array(pts.length); keep[0] = 1; keep[pts.length - 1] = 1;
-    const stack = [[0, pts.length - 1]];
+  const run = (eps) => {
+    const keep = new Uint8Array(pts.length), stack = [];
+    for (let i = 1, s = 0; i <= pts.length; i++) if (i === pts.length || pts[i][2]) { keep[s] = 1; keep[i - 1] = 1; stack.push([s, i - 1]); s = i; }
     while (stack.length) {
       const [a, b] = stack.pop();
       let bi = -1, bd = eps;
-      const dx = xy[b][0] - xy[a][0], dy = xy[b][1] - xy[a][1], L = Math.hypot(dx, dy);
+      const dx = xy[b][0] - xy[a][0], dy = xy[b][1] - xy[a][1], L2 = dx * dx + dy * dy;
       for (let i = a + 1; i < b; i++) {
-        const dd = L < 1e-9 ? Math.hypot(xy[i][0] - xy[a][0], xy[i][1] - xy[a][1]) : Math.abs(dy * (xy[i][0] - xy[a][0]) - dx * (xy[i][1] - xy[a][1])) / L;
+        const x = xy[i][0] - xy[a][0], y = xy[i][1] - xy[a][1], u = L2 < 1e-9 ? 0 : Math.max(0, Math.min(1, (x * dx + y * dy) / L2)), dd = Math.hypot(x - u * dx, y - u * dy);      // 선분까지의 거리 — 같은 길로 갔다 돌아온 길도 남는다
         if (dd > bd) { bd = dd; bi = i; }
       }
       if (bi >= 0) { keep[bi] = 1; stack.push([a, bi], [bi, b]); }
     }
-    const out = []; for (let i = 0; i < pts.length; i++) if (keep[i]) out.push(pts[i]);
-    if (out.length <= max) return out;
-  }
-  return [pts[0], pts[pts.length - 1]];
+    return pts.filter((_, i) => keep[i]);
+  };
+  for (let eps = 4; eps < 60; eps *= 1.5) { const out = run(eps); if (out.length <= max) return out; }
+  const all = run(40), n = all.length - max;                                    // 더 뭉개면 길 모양을 잃는다 — 오래된 앞쪽을 버리고 뒤쪽을 살린다
+  const cut = all.slice(n); cut[0] = [cut[0][0], cut[0][1], 1];
+  return cut;
+}
+/** 끊긴 곳(셋째 값 1)에서 나눈 토막들 */
+function rtSegs(pts) { const out = []; for (const q of pts) { if (!out.length || q[2]) out.push([]); out[out.length - 1].push([q[0], q[1]]); } return out; }
+/** 기록(rows: {la,lo,g}) → 점들. g 1 = 앞 점과 이어짐 · 2 = 끊김 · 없음(옛 앱) = join m 안일 때만 이어짐 */
+function rtPts(rows, from, to, hav) {
+  const pts = [];
+  const push = (la, lo, g, lim) => {
+    const l = pts[pts.length - 1], q = [+(+la).toFixed(5), +(+lo).toFixed(5)], d = l ? hav(l[0], l[1], q[0], q[1]) : 0;
+    const brk = !!l && (g === 2 || (g !== 1 && d > lim));
+    if (l && d < 5 && !brk) return;
+    if (brk) q.push(1);
+    pts.push(q);
+  };
+  if (from) push(from[0], from[1], 0, RT_JOIN_M);
+  rows.forEach((r, i) => push(r.la, r.lo, i === 0 && from ? 0 : r.g, r.g ? RT_NEAR_M : RT_JOIN_M));
+  if (to) push(to[0], to[1], 0, rows.length && rows[rows.length - 1].g ? RT_NEAR_M : RT_JOIN_M);
+  return pts;
 }
 /** 닫을 길의 점 모으기: 출발 자리 + 기록된 점들 + 멈춘 자리. RT_MIN_M(150m) 미만이면 null(저장하지 않는다). */
 function rtBuild(rows, c, hav) {
-  const pts = [];
-  const push = (la, lo) => { const q = [+la.toFixed(5), +lo.toFixed(5)]; const l = pts[pts.length - 1]; if (!l || hav(l[0], l[1], q[0], q[1]) >= 5) pts.push(q); };
-  if (c.from) push(c.from[0], c.from[1]);
-  for (const r of rows) push(r.la, r.lo);
-  push(c.to[0], c.to[1]);
+  const pts = rtPts(rows, c.from, c.to, hav);
   if (pts.length < 2) return null;
   const m = rtLen(pts, hav);
   if (m < RT_MIN_M) return null;
   return { pts: rtThin(pts, RT_PTS), m: Math.round(m) };
+}
+/** 저장된 길 읽기 — 새 모양 {d:1,p:[…]} 은 끊긴 곳이 적혀 있다. 옛 모양(점 배열)은 듬성한 점이라 RT_JOIN_M 넘게 떨어진 곳을 끊는다. */
+function rtLoad(txt, hav) {
+  let j = null; try { j = JSON.parse(txt); } catch (e) { return null; }
+  if (j && Array.isArray(j.p)) return j.p;
+  return Array.isArray(j) ? rtPts(j.map((q) => ({ la: q[0], lo: q[1] })), null, null, hav) : null;
+}
+/** 지도에 줄 것: 이어진 길 하나면 line. 끊긴 곳이 있으면 segs(토막들 — 새 앱) + line(옛 앱은 한 줄밖에 못 그리므로 토막 하나만: 지난 경로는 가장 긴 것, 실시간은 마지막 것). */
+function lineOf(pts, longest) {
+  const sg = rtSegs(pts), ln = sg.filter((q) => q.length >= 2);
+  const one = longest ? ln.slice().sort((a, b) => b.length - a.length)[0] : ln[ln.length - 1];
+  return { ...(one ? { line: one } : {}), ...(sg.length > 1 ? { segs: sg } : {}) };
+}
+/** 앱이 보낸 길(tr: [[위도,경도,시각,끊김]…])을 검사해 저장할 묶음으로. lastT 이전 점(다시 보낸 것)은 뺀다. tn = 폰 시계의 지금(폰 시계가 틀렸으면 그만큼 옮긴다). */
+function trkClean(tr, tn, now, lastT) {
+  if (!Array.isArray(tr) || !tr.length) return null;
+  const off = Number.isFinite(+tn) && +tn > 0 && Math.abs(now - +tn) > 30000 ? now - +tn : 0, out = [];
+  let prev = lastT || 0, lost = false;
+  for (const q of tr.slice(0, TRK_MAX)) {
+    const la = Array.isArray(q) ? +q[0] : NaN, lo = Array.isArray(q) ? +q[1] : NaN, t = Array.isArray(q) ? Math.round(+q[2] + off) : NaN;
+    if (!(la >= -90 && la <= 90 && lo >= -180 && lo <= 180) || (la === 0 && lo === 0) || !Number.isFinite(t) || t > now + 60000 || t < now - TRK_OLD_MS) { lost = true; continue; }
+    if (t <= prev) continue;
+    out.push([+la.toFixed(5), +lo.toFixed(5), t, q[3] || lost ? 1 : 0]); prev = t; lost = false;
+  }
+  if (!out.length) return null;
+  const t0 = out[0][2];
+  return { t0, t1: prev, pts: JSON.stringify(out.map((q) => [q[0], q[1], Math.round((q[2] - t0) / 1000), q[3]])) };
+}
+/** trk 묶음들 → 점들 {la,lo,t,g}(시각 순) */
+function trkRows(rows) {
+  const out = [];
+  for (const r of rows) { let a; try { a = JSON.parse(r.pts); } catch (e) { continue; } for (const q of a) out.push({ la: q[0], lo: q[1], t: r.t0 + q[2] * 1000, g: q[3] ? 2 : 1 }); }
+  return out;
 }
 // ── routes:end ──
 // ───────── 안전 알림(s392) ─────────
@@ -205,6 +256,15 @@ async function strangeStop(env, DB, cid, c, name, now) {
   later(notifyParents(env, DB, cid, (nm) => ({ k: 'odd', title: '길동무', body: who(nm) + ' 평소와 다른 곳(' + where + ')에서 30분 넘게 머물러 있어요 · ' + clock(c.t1) + '부터', tag: 'odd' })));
   return true;
 }
+/** s587: [t0, t1] 동안 지나간 점들(시각 순) — 새 앱의 촘촘한 길(trk) + 옛 앱의 듬성한 점(locs) */
+async function walkRows(DB, cid, t0, t1) {
+  const [a, b] = await Promise.all([
+    DB.prepare('SELECT la,lo,t FROM locs WHERE cid=? AND t>=? AND t<=? ORDER BY id ASC LIMIT 1500').bind(cid, t0, t1).all(),
+    DB.prepare('SELECT t0,t1,pts FROM trk WHERE cid=? AND t1>=? AND t0<=? ORDER BY id ASC LIMIT 1500').bind(cid, t0, t1).all(),
+  ]);
+  const old = a.results || [], nw = trkRows(b.results || []).filter((r) => r.t >= t0 && r.t <= t1);
+  return old.length && nw.length ? old.concat(nw).sort((x, y) => x.t - y.t) : nw.length ? nw : old;
+}
 /** 보고가 올 때마다 부른다: 정지 판정 상태를 한 걸음 옮기고, 30분 정지가 확인되면 지금까지의 길을 한 건으로 저장한다. 저장했으면 true. */
 async function routeStep(env, DB, cid, la, lo, now, lastT, name) {
   const row = await DB.prepare('SELECT dla,dlo,dt,cl,od,rte,rsa,rso,sn,en FROM rtst WHERE cid=?').bind(cid).first();
@@ -212,12 +272,12 @@ async function routeStep(env, DB, cid, la, lo, now, lastT, name) {
   let saved = false;
   if (r.close) {
     const c = r.close;
-    const rows = ((await DB.prepare('SELECT la,lo FROM locs WHERE cid=? AND t>? AND t<=? ORDER BY id ASC LIMIT 1500').bind(cid, c.since || 0, c.t1).all()).results || []);
+    const rows = await walkRows(DB, cid, (c.since || 0) + 1, c.t1);
     const b = rtBuild(rows, c, hav);
     if (b) {
-      const t0 = rows.length ? (await DB.prepare('SELECT t FROM locs WHERE cid=? AND t>? ORDER BY id ASC LIMIT 1').bind(cid, c.since || 0).first() || { t: c.t1 }).t : c.t1;
+      const t0 = rows.length ? rows[0].t : c.t1;
       await DB.batch([
-        DB.prepare('INSERT INTO routes(cid,t0,t1,m,sn,en,pts) VALUES(?,?,?,?,?,?,?)').bind(cid, t0, c.t1, b.m, String(c.sn || '').slice(0, 20), String(c.en || '').slice(0, 20), JSON.stringify(b.pts)),
+        DB.prepare('INSERT INTO routes(cid,t0,t1,m,sn,en,pts) VALUES(?,?,?,?,?,?,?)').bind(cid, t0, c.t1, b.m, String(c.sn || '').slice(0, 20), String(c.en || '').slice(0, 20), JSON.stringify({ d: 1, p: b.pts })),
         DB.prepare('DELETE FROM routes WHERE cid=? AND id NOT IN (SELECT id FROM routes WHERE cid=? ORDER BY id DESC LIMIT ?)').bind(cid, cid, RT_KEEP),
         DB.prepare('DELETE FROM routes WHERE cid=? AND t1<?').bind(cid, now - RT_MAX_AGE),
       ]);
@@ -636,7 +696,7 @@ let prunedOldAt = 0;
  *  동의 화면의 '연결을 끊으면 바로 모두 지워져요' 그대로. 새로 연결한 가족이 예전 가족의 대화 · 미션을 보지 않는다.
  *  가족구성원 자신의 것(별 · 꾸민 모습)은 남긴다. */
 function wipeStmts(DB, cid) {
-  return ['loc', 'locs', 'routes', 'rtst', 'cst', 'stops', 'drafts', 'codes', 'places', 'trips', 'cheers', 'evs', 'calls', 'chat', 'chat_rd', 'quests'].map((t) => DB.prepare('DELETE FROM ' + t + ' WHERE cid=?').bind(cid))
+  return ['loc', 'locs', 'trk', 'routes', 'rtst', 'cst', 'stops', 'drafts', 'codes', 'places', 'trips', 'cheers', 'evs', 'calls', 'chat', 'chat_rd', 'quests'].map((t) => DB.prepare('DELETE FROM ' + t + ' WHERE cid=?').bind(cid))
     .concat([DB.prepare("DELETE FROM zt WHERE k LIKE ?").bind(cid + ':%')]);
 }
 async function wipeChild(DB, cid) { await DB.batch(wipeStmts(DB, cid)); }
@@ -660,7 +720,7 @@ async function pruneOld(DB, now, env) {
   prunedOldAt = now;
   await DB.batch([DB.prepare('DELETE FROM calls WHERE t<?').bind(now - CALL_KEEP), DB.prepare('DELETE FROM subs WHERE exp<?').bind(now - 400 * DAY), DB.prepare('DELETE FROM routes WHERE t1<?').bind(now - RT_MAX_AGE), DB.prepare('DELETE FROM stops WHERE t<?').bind(now - STRANGE_KEEP), DB.prepare('DELETE FROM zt WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM drafts WHERE t<?').bind(now - DAY), DB.prepare('DELETE FROM lbs WHERE t<?').bind(now - LBS_KEEP), DB.prepare('DELETE FROM cons WHERE t<? AND cid NOT IN (SELECT cid FROM links)').bind(now - 2 * LBS_KEEP),          /* s543: 동의는 앱이 한 번만 보내므로, 아직 연결된 가족구성원의 동의 기록은 오래돼도 지우지 않는다 */
     // s542: 보관 기간(대화 7일 · 위치 기록 · 활동 3일)은 앱을 안 쓰는 가족구성원에게도 지킨다 — 전에는 그 가족구성원이 앱을 쓸 때만 지워져 오래된 기록이 남았다
-    DB.prepare('DELETE FROM chat WHERE t<?').bind(now - CHAT_KEEP), DB.prepare('DELETE FROM locs WHERE t<?').bind(now - TRAIL_KEEP), DB.prepare('DELETE FROM evs WHERE t<?').bind(now - EV_KEEP),
+    DB.prepare('DELETE FROM chat WHERE t<?').bind(now - CHAT_KEEP), DB.prepare('DELETE FROM locs WHERE t<?').bind(now - TRAIL_KEEP), DB.prepare('DELETE FROM trk WHERE t1<?').bind(now - TRAIL_KEEP), DB.prepare('DELETE FROM evs WHERE t<?').bind(now - EV_KEEP),
     DB.prepare('DELETE FROM loc WHERE cid NOT IN (SELECT cid FROM links)'), DB.prepare('DELETE FROM codes WHERE exp<?').bind(now)]);
   try { await pruneStale(DB, now, env); } catch (e) { /* 다음 차례에 다시 */ }          // 쓰다 만 장소 등록 · 고치기 임시본(주소 검색어 포함)은 하루 뒤 지운다
 }
@@ -701,7 +761,7 @@ async function tripsCron(env, DB, now) {
 const COORD = new Set(['la', 'lo', 'pla', 'plo', 'dla', 'dlo', 'rsa', 'rso', 'mva', 'mvo', 'ha', 'hb', 'pts', 'dn']);
 const TXT = new Set(['pts', 'dn']);      // 글로 된 칸(지난 경로 · 동네 이름) — 나머지는 숫자
 const ENC_P = 'e1:';
-const LOC_TABLES = { loc: ['la', 'lo', 'pla', 'plo', 'mva', 'mvo', 'ha', 'hb', 'dn'], locs: ['la', 'lo'], stops: ['la', 'lo'], places: ['la', 'lo'], calls: ['la', 'lo'], drafts: ['la', 'lo'], rtst: ['dla', 'dlo', 'rsa', 'rso'], routes: ['pts'] };
+const LOC_TABLES = { loc: ['la', 'lo', 'pla', 'plo', 'mva', 'mvo', 'ha', 'hb', 'dn'], locs: ['la', 'lo'], trk: ['pts'], stops: ['la', 'lo'], places: ['la', 'lo'], calls: ['la', 'lo'], drafts: ['la', 'lo'], rtst: ['dla', 'dlo', 'rsa', 'rso'], routes: ['pts'] };
 let encKeyP = null, encKeySrc = '';
 const decCache = new Map();
 function encKey(env) {
@@ -839,7 +899,7 @@ async function addCol(DB, table, col, ddl) {              // 옛 표에 열을 �
   try { await DB.prepare('ALTER TABLE ' + table + ' ADD COLUMN ' + col + ' ' + ddl).run(); } catch (e) { /* 다른 요청이 먼저 덧붙였다 */ }
 }
 // s424: 서버가 새로 뜰 때마다 표 · 열 확인(약 70번)을 하던 것을 '버전 한 줄 확인'으로 바꿨다. 표 · 열을 고치면(아래 migrate) SCHEMA_V 도 올려야 새 서버가 다시 준비한다(시험이 지켜 준다).
-const SCHEMA_V = 's542-1';
+const SCHEMA_V = 's587-1';
 async function init(DB) {
   if (ready) return;
   try {
@@ -875,6 +935,8 @@ async function migrate(DB) {
     DB.prepare('CREATE INDEX IF NOT EXISTS evs_c ON evs(cid, id)'),
     DB.prepare('CREATE TABLE IF NOT EXISTS locs(id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, la REAL NOT NULL, lo REAL NOT NULL, t INTEGER NOT NULL)'),
     DB.prepare('CREATE INDEX IF NOT EXISTS locs_c ON locs(cid, id)'),
+    DB.prepare('CREATE TABLE IF NOT EXISTS trk(id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, pts TEXT NOT NULL)'),      // s587: 지나간 길 묶음(1분치 한 줄 · 좌표는 암호화)
+    DB.prepare('CREATE INDEX IF NOT EXISTS trk_c ON trk(cid, t1)'),
     DB.prepare('CREATE TABLE IF NOT EXISTS routes(id INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, t0 INTEGER NOT NULL, t1 INTEGER NOT NULL, m INTEGER NOT NULL, sn TEXT NOT NULL DEFAULT \'\', en TEXT NOT NULL DEFAULT \'\', pts TEXT NOT NULL)'),      // 지난 경로(s391): 가족구성원당 RT_KEEP 개
     DB.prepare('CREATE INDEX IF NOT EXISTS routes_c ON routes(cid, id)'),
     DB.prepare('CREATE TABLE IF NOT EXISTS cst(cid TEXT PRIMARY KEY, sh INTEGER NOT NULL DEFAULT 1, stl INTEGER NOT NULL DEFAULT 0, lb INTEGER NOT NULL DEFAULT 0, wx TEXT NOT NULL DEFAULT \'\')'),      // 안전 알림 상태: 위치 공유(1 켬 · 0 끔) · 끊김 알림을 보냈나 · 배터리 알림 시각 · 날씨 알림을 보낸 날
@@ -1381,7 +1443,7 @@ async function hubScreen(DB, pid, cid, now) {
     DB.prepare('SELECT sh FROM cst WHERE cid=?').bind(cid).first(),
     ALL(DB.prepare('SELECT id,name,la,lo,hh,mm,days FROM places WHERE cid=? ORDER BY hh,mm LIMIT ?').bind(cid, MAX_PLACES)),
     ALL(DB.prepare("SELECT id,k,t,la,lo,pl,st FROM calls WHERE cid=? AND k IN ('sos','pick') AND st IN (0,1) AND t>? ORDER BY t DESC LIMIT 2").bind(cid, now - CALL_OPEN_MS)),
-    ALL(DB.prepare('SELECT la,lo,t FROM locs WHERE cid=? AND t>=? ORDER BY id ASC LIMIT 1500').bind(cid, now - TRAIL_MS)),
+    walkRows(DB, cid, now - TRAIL_MS, now + 60000),
     ALL(DB.prepare('SELECT id,t0,t1,m,sn,en FROM routes WHERE cid=? ORDER BY id DESC LIMIT ?').bind(cid, RT_KEEP)),
     DB.prepare('SELECT rv,rvt FROM devices WHERE id=?').bind(pid).first(),
     ALL(DB.prepare('SELECT k,s FROM quests WHERE cid=?').bind(cid)),
@@ -1406,17 +1468,16 @@ async function hubScreen(DB, pid, cid, now) {
   // 이동 경로: 지난 TRAIL_MS 동안 쌓인 점(최대 TRAIL_PTS 개로 솎음) + 지금 위치
   // s453 (YJ: 10분 넘게 50m 안에 머물면 흔적을 지우고 저장): 길을 닫은 정지에 머무는 동안은 흔적 줄이 없고, 출발하면 그 출발 자리(rsa·rso)부터 새로 그린다
   const trailRows = rst ? (rst.cl ? [] : trailRows0.filter((r) => r.t >= (rst.rte || 0))) : trailRows0;
-  const trailOrigin = rst && !rst.cl && rst.rsa != null && rst.rso != null && trailRows.length ? [[+rst.rsa.toFixed(5), +rst.rso.toFixed(5)]] : [];
-  let trail = trailOrigin.concat(trailRows.map((r) => [+r.la.toFixed(5), +r.lo.toFixed(5)]));
-  if (loc && trail.length && hav(trail[trail.length - 1][0], trail[trail.length - 1][1], loc.la, loc.lo) >= 15) trail.push([+loc.la.toFixed(5), +loc.lo.toFixed(5)]);
-  if (trail.length > TRAIL_PTS) { const st2 = (trail.length - 1) / (TRAIL_PTS - 1); trail = Array.from({ length: TRAIL_PTS }, (_, i) => trail[Math.round(i * st2)]); }
+  const trailOrigin = rst && !rst.cl && rst.rsa != null && rst.rso != null && trailRows.length ? [rst.rsa, rst.rso] : null;
+  const lastP = trailRows[trailRows.length - 1];
+  let trail = trailRows.length ? rtThin(rtPts(trailRows, trailOrigin, loc && hav(lastP.la, lastP.lo, loc.la, loc.lo) <= (lastP.g ? RT_NEAR_M : RT_JOIN_M) ? [loc.la, loc.lo] : null, hav), TRAIL_PTS) : [];
   // 지난 경로 보기(s391): 부모가 고른 경로가 있고 10분이 안 지났으면 지도에 그 경로를(출발 · 도착 핀) 그린다 — 고르는 것도 그리는 것도 엔진, 앱은 받은 선과 핀을 그릴 뿐
   const rview = vs && vs.rv && vs.rvt > now - RT_VIEW_MS ? await DB.prepare('SELECT id,t0,t1,m,sn,en,pts FROM routes WHERE id=? AND cid=?').bind(vs.rv, cid).first() : null;
   let rpts = null;
-  if (rview) { try { rpts = JSON.parse(rview.pts); } catch (e) { rpts = null; } }
+  if (rview) rpts = rtLoad(rview.pts, hav);
   const viewing = !!(rview && rpts && rpts.length >= 2);
   if (viewing) {
-    trail = rpts.slice(0, 400);
+    trail = rtThin(rpts, TRAIL_PTS);
     pins.length = 0;
     pins.push({ la: rpts[0][0], lo: rpts[0][1], k: 's', n: '출', l: rview.sn || '출발' }, { la: rpts[rpts.length - 1][0], lo: rpts[rpts.length - 1][1], k: 's', n: '도', l: rview.en || '도착' });
   }
@@ -1426,7 +1487,7 @@ async function hubScreen(DB, pid, cid, now) {
   const mapH = Math.max(150, 250 - (topCall ? HUB_CARD_H : 0) - (kids.length > 1 ? 44 : 0));
   const head = [
     viewing ? { t: 'lth', s: nm + ' 지난 경로', dot: '#8e8e93', live: false, pad: [16, 8, 16, 6] } : { t: 'lth', s: '가족구성원 위치', dot: '#111111', live: true, pad: [16, 8, 16, 6] },
-    { t: 'tmap', ...(trail.length >= 2 ? { line: trail } : {}), live: 1, h: mapH, r: 14, pad: [12, 0, 12, 0], pts: pins, foc: viewing ? -1 : cpin >= 0 ? cpin : loc ? 0 : -1, ...(follow ? { fol: 1 } : {}), hint: viewing ? '지난 경로 · 아래 단추로 실시간으로 돌아가요' : noLoc ? '가족구성원 위치를 아직 받지 못했어요' : follow ? '따라가는 중 · 3초 꾹 누르면 장소 등록' : '3초 꾹 누르면 장소 등록 · 두 번 탭하면 위치로', lp: 'kpl.new', fp: 40, fz: 16 },
+    { t: 'tmap', ...lineOf(trail, viewing), live: 1, h: mapH, r: 14, pad: [12, 0, 12, 0], pts: pins, foc: viewing ? -1 : cpin >= 0 ? cpin : loc ? 0 : -1, ...(follow ? { fol: 1 } : {}), hint: viewing ? (trail.some((q) => q[2]) ? '지난 경로 · 선이 끊긴 곳은 위치가 안 잡힌 곳이에요' : '지난 경로 · 아래 단추로 실시간으로 돌아가요') : noLoc ? '가족구성원 위치를 아직 받지 못했어요' : follow ? '따라가는 중 · 3초 꾹 누르면 장소 등록' : '3초 꾹 누르면 장소 등록 · 두 번 탭하면 위치로', lp: 'kpl.new', fp: 40, fz: 16 },
   ];
   for (const c of topCall ? [topCall] : []) head.unshift(panel([          // s415: 호출 내용은 가운데 팝업으로 뜬다 — 허브에는 한 줄만 남겨 눌러서 다시 열 수 있게
     tx((c.k === 'sos' ? '🚨 ' + nm + ' 긴급 호출' : '🚗 ' + nm + ' 데리러 와 달라고 해요') + (c.st === 1 ? ' · 확인함' : '') + '  ›', { size: 13.5, bold: true, color: 'orange', lines: 1, align: 'center' }),
@@ -1794,7 +1855,7 @@ async function saveFt(DB, id, tk, now) {
 }
 // ───────── 개인정보 처리방침 · 위치기반서비스 이용약관 공개 쪽(s430) ─────────
 // LEGAL-BEGIN (tools/embed-legal.py 가 만든다 — 직접 고치지 말고 docs/legal 을 고친 뒤 다시 실행)
-const LEGAL_DOCS = {"privacy": "# 길동무 패밀리 개인정보 처리방침\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n{{OP_NAME}}(이하 \"운영자\")는 「개인정보 보호법」 제30조와 「위치정보의 보호 및 이용 등에 관한 법률」(이하 \"위치정보법\")에 따라, \"길동무 패밀리\"(가족구성원용 앱)와 \"길동무\"(부모용 앱)의 가족 기능(이하 \"서비스\")을 이용하는 분의 개인정보와 개인위치정보를 어떻게 처리하는지 알려 드립니다.\n\n## 1. 서비스가 하는 일\n부모(보호자)가 연결한 가족구성원의 휴대폰 위치를 부모에게 보여 주고, 도착·출발·낯선 곳·날씨·배터리 같은 안전 알림과 가족 대화·미션 기능을 제공합니다.\n\n## 2. 처리하는 개인정보와 개인위치정보\n\n| 구분 | 항목 | 처리 목적 | 보유 기간 |\n|---|---|---|---|\n| 가족구성원 위치 | 현재 위치(위도·경도·정확도·시각), 이동 방향 | 부모에게 현재 위치 표시 | 새 위치로 바뀔 때까지(연결을 끊으면 즉시 삭제) |\n| 가족구성원 위치 기록 | 지난 위치 점 | 지난 길 표시, 낯선 곳 판단 | **3일** |\n| 지난 길 | 출발~도착 경로 | 지난 경로 보기 | **7일 · 최대 10개** |\n| 머문 곳 | 30분 넘게 머문 위치 | 낯선 곳 알림 판단 | **30일 · 최대 200개** |\n| 이벤트 | 도착·출발·알림 기록 | 부모에게 알림 기록 표시 | **3일 · 최대 150개** |\n| 동네 이름 | 가족구성원 기기가 위치로 알아낸 시·동 이름 | 부모 화면에 동네 표시 | 위치와 함께(새 위치로 바뀔 때까지) |\n| 기기 상태 | 배터리 잔량·충전 여부 | 배터리 부족 알림 | 최신 값만 보관 |\n| 긴급 호출·데리러 와줘 | 가족구성원이 누른 종류, 누른 시각, 그때의 위치와 가까운 장소 이름 | 보호자에게 알림 | **7일** |\n| 장소 등록 | 부모가 등록한 장소 이름·위치·시각 | 도착·출발 알림 | 부모가 삭제하거나 연결을 끊을 때까지 |\n| 대화 | 가족 대화 글 | 가족 소통 | **7일 · 최대 300개** |\n| 미션·응원문구 | 미션, 응원문구 | 가족 소통 | 최대 100개(미션) · 연결을 끊을 때까지 |\n| 법정대리인 확인 | 보호자 기기 번호, 확인한 시각·버전(\"만 14세 미만이면 법정대리인이며, 가족구성원은 만 13세 이상\" 선언) | 가족구성원 위치를 보기 전 법정대리인 확인 | 보호자 기기가 삭제될 때까지 |\n| 동의 기록 | 가족구성원 기기 번호, 동의 버전·시각 | 보호자·가족구성원 동의 증빙 | 약 400일 |\n| 위치 이용·제공 사실 | 시각, 가족구성원 기기 번호, 보호자 기기 번호, 종류(화면 보기 · 알림). **좌표는 포함하지 않음** | 위치정보법 제16조 의무 이행 | **약 200일(6개월 이상)** — 연결을 끊어도 이 기간은 보관 |\n| 구독 정보 | 구글 Play 구매 토큰, 구독 상태, 이용 기간이 끝나는 시각, 보호자 기기 번호 | 유료 기능(가족구성원 실시간 위치 보기) 이용 자격 확인 | 구독이 끝난 뒤 약 13개월(분쟁·문의 대응) 후 삭제 |\n| 이용 통계 | 날짜별 가입·연결·확인·호출·구독 **횟수**(누가 했는지는 남기지 않음) | 서비스 개선과 운영 | 개인을 식별할 수 없는 통계로 보관 |\n| 기기 식별 | 서비스가 만든 임의의 기기 번호·비밀키, 푸시 알림 토큰 | 기기 연결·알림 전송 | 연결을 끊을 때까지 |\n| 부모가 입력한 주소 | 장소 등록 때 검색한 주소·장소 이름 | 지도 위치 찾기 | 등록 작업 중에만 임시 보관(등록·취소 시 삭제, 쓰다 만 것은 1일 뒤 삭제) |\n\n- 이름, 전화번호, 이메일, 사진 같은 직접 식별정보는 **수집하지 않습니다**. (별명은 보호자가 정하는 이름입니다.)\n- 광고 식별자는 사용하지 않으며, 광고·분석 SDK를 넣지 않습니다.\n\n- **만 13세 이상**만 이용할 수 있습니다. 만 14세 미만 가족구성원은 법정대리인(보호자)의 동의가 필요하며, 가족구성원 위치를 보기 전에 앱에서 이를 확인합니다. 확인 전에는 위치·알림이 보호자에게 제공되지 않습니다.\n\n## 3. 위치를 보내는 주기\n- 평소: 움직이는 중 약 3분, 멈춰 있으면 약 5분마다 보냅니다. 오래 가만히 있고 등록한 장소·약속과 멀리 떨어져 있으면 배터리를 아끼기 위해 약 8분마다 보낼 수 있습니다.\n- **긴급 호출·데리러 와줘**를 누른 뒤 30분 동안은 보호자가 지도를 보지 않아도 빠른 주기(2.5~15초)로 보냅니다.\n- **보호자가 지도를 보고 있는 동안**: 2.5~15초마다 보내 실시간처럼 보여 줍니다(보호자가 화면을 닫으면 곧 평소로 돌아갑니다). 이때 가족구성원 앱의 맨 위 줄과 알림에 \"부모님이 지금 내 위치를 보고 있어요\"가 표시됩니다.\n\n## 4. 개인정보를 제3자에게 제공하는 경우\n- 가족구성원의 위치는 **연결된 보호자에게만** 제공됩니다. 그 밖의 제3자에게 제공하지 않습니다. (법령에 따른 요청이 있는 경우는 제외)\n\n## 5. 처리 위탁 및 국외 이전\n서비스 운영을 위해 아래 사업자의 서비스를 사용합니다. 아래 사업자의 서버는 국외에 있을 수 있습니다.\n\n| 수탁자 | 위탁 업무 | 이전되는 항목 | 비고 |\n|---|---|---|---|\n| Cloudflare, Inc. | 서버 운영, 데이터베이스 보관 | 2항의 서버 보관 항목 전체 | 국외 처리 가능 |\n| Google LLC (Firebase Cloud Messaging) | 푸시 알림 전송 | 푸시 토큰, 알림 문구 | 국외 처리 가능 |\n| Google LLC (Google Play 결제 · Play Developer API) | 유료 구독 결제 처리, 구독 확인 | 구매 토큰(운영자 서버가 구글에 확인) | 카드 등 결제 정보는 구글이 처리하며 운영자는 받지 않습니다. 국외 처리 가능 |\n| Open-Meteo | 날씨·대기질 조회 | 대략의 위치(좌표, 소수 2자리 · 약 1km 단위) | 개인 식별 정보 없음 |\n| OpenFreeMap / OpenStreetMap | 지도 이미지 | 보고 있는 지도 범위 | 개인 식별 정보 없음 |\n| Kakao (로컬 API, 운영자 서버 경유) | 주소·장소 검색 | 검색어 | 보호자가 장소 등록 때 검색한 때만. 같은 검색을 빠르게 하려고 운영자 서버가 검색어와 결과를 최대 90일 임시 저장할 수 있으며, 이용자 식별 정보는 함께 저장하지 않습니다 |\n| 기기 운영체제(안드로이드 위치 변환 기능) | 가족구성원 기기가 위치로 동네 이름을 알아내는 기능 | 기기 안에서 처리되며, 기기 제조사·구글 서비스로 위치가 전달될 수 있습니다 | 운영자 서버를 거치지 않음 |\n\n## 6. 보호자와 가족구성원의 권리\n- 보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치·경로·머문 곳·장소·대화·미션·알림 기록이 **즉시 삭제**됩니다(법정 보관 대상인 6항의 이용·제공 사실 자료는 제외).\n- 가족구성원은 가족구성원 앱 설정에서 위치 공유를 끄거나 동의를 철회할 수 있습니다.\n- 만 14세 미만 가족구성원의 개인정보는 법정대리인(보호자)의 동의를 받아 처리하며, 서비스는 가족구성원 본인의 동의도 함께 받습니다.\n- 열람·정정·삭제·처리정지 요청은 아래 연락처로 하실 수 있습니다. 10일 안에 답변드립니다.\n- 개인위치정보의 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 위치정보법 제16조에 따라 약 200일 보관합니다. 연결을 끊거나 삭제를 요청하셔도 이 자료는 법정 기간 동안 남습니다.\n\n## 7. 파기\n보유 기간이 지나거나 목적을 이룬 개인정보는 지체 없이 삭제합니다. 서버는 10분마다 기간이 지난 기록을 지웁니다. 삭제된 정보는 복구하지 않습니다.\n\n## 8. 안전성 확보 조치\n- 기기와 서버 사이의 통신은 암호화(HTTPS)합니다.\n- 기기별 비밀키로 요청을 확인하고, 연결된 보호자만 해당 가족구성원의 정보를 볼 수 있습니다.\n- 기록은 위 기간이 지나면 자동으로 지웁니다.\n\n## 9. 개인정보 보호책임자 및 문의\n- 책임자: {{OP_MGR}}\n- 연락처: {{OP_CONTACT}}\n- 침해 신고·상담: 개인정보침해신고센터 (privacy.kisa.or.kr, 118), 개인정보분쟁조정위원회 (kopico.go.kr, 1833-6972)\n\n## 10. 변경\n이 방침이 바뀌면 시행 7일 전에 앱과 {{LEGAL_URL}}에 알립니다. 수집 항목이나 위치 보고 방식이 달라지는 중요한 변경은 보호자와 가족구성원의 동의를 다시 받습니다.\n", "terms": "# 길동무 패밀리 위치기반서비스 이용약관\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n## 제1조 (목적)\n이 약관은 {{OP_NAME}}가 제공하는 길동무 패밀리 서비스(이하 \"서비스\")의 이용과 관련해 운영자와 이용자(보호자·가족구성원)의 권리와 의무를 정합니다.\n\n## 제2조 (용어)\n1. \"보호자\": 가족구성원을 보호할 법적 권한이 있는 사람으로, 가족구성원 휴대폰과 연결한 사람.\n2. \"가족구성원\": 길동무 패밀리 앱을 쓰며 위치를 알리는 사람.\n3. \"개인위치정보\": 가족구성원의 위치(위도·경도·시각)에 관한 정보.\n4. \"위치기반서비스\": 개인위치정보를 이용해 제공하는 이 서비스의 기능 일체.\n\n## 제3조 (서비스 내용)\n1. 가족구성원의 현재 위치와 지난 길 보기\n2. 장소 등록과 도착·출발·낯선 곳·날씨·배터리 알림, 긴급 호출·데리러 와줘\n3. 가족 대화, 미션, 응원문구\n\n## 제3조의2 (유료 구독)\n1. 가족구성원 앱, 긴급 호출·데리러 와줘 알림은 구독과 관계없이 무료입니다. 보호자 앱에서 가족구성원의 실시간 위치를 보는 기능은 유료 구독이 필요할 수 있습니다. 유료로 바뀌는 시점은 앱과 이 약관으로 미리 알립니다.\n2. 요금은 월 2,900원(부가가치세 포함)이며, 한 달 단위로 결제되는 정기결제입니다(연 단위 요금제는 없습니다). 처음 구독하면 14일 무료 체험이 주어질 수 있으며, **체험 기간이 끝나기 전에 해지하지 않으면 월 2,900원이 자동으로 결제되고 이후 매달 갱신됩니다.**\n3. 결제·해지·환불은 구글 Play 의 정기결제 정책과 구글 Play 설정 > 정기결제에서 처리합니다. 해지해도 이미 결제한 이용 기간이 끝날 때까지는 계속 쓸 수 있습니다.\n4. 운영자는 구독 확인을 위해 구글에서 받은 구매 토큰과 이용 기간만 보관하며 카드 등 결제 정보는 받지 않습니다. 같은 구글 계정으로 다른 기기에서 '구매 복원'을 할 수 있습니다.\n5. 청약철회와 환불은 「전자상거래 등에서의 소비자보호에 관한 법률」과 구글 Play 의 환불 정책에 따릅니다.\n\n## 제4조 (이용 자격과 동의)\n1. 만 14세 미만 가족구성원의 위치를 보는 보호자는 그 가족구성원의 법정대리인(친권자·후견인)이어야 합니다. 가족구성원 위치를 보기 전에 앱에서 \"(만 14세 미만이면) 법정대리인이며 가족구성원은 만 13세 이상이고, 가족구성원에게 알렸다\"는 사항을 확인하며, 확인한 시각이 기록됩니다. 사실과 다르면 이용이 제한되고 그 책임은 보호자에게 있습니다.\n2. 가족구성원 앱을 처음 켤 때 **보호자의 동의와 가족구성원 본인의 동의를 모두** 받습니다. 둘 중 하나라도 없으면 위치 공유는 시작되지 않습니다.\n3. 서비스는 **만 13세 이상**의 가족구성원만 이용할 수 있습니다. 만 12세 이하에 대해서는 제공하지 않습니다.\n4. 동의는 설정에서 언제든지 철회할 수 있습니다. 일부(예: 제3자 제공)만 철회할 수도 있습니다.\n\n## 제5조 (개인위치정보의 수집·이용·제공)\n1. 수집 방법: 가족구성원 휴대폰의 위치 센서(GPS 등)로 앱이 직접 측정합니다.\n2. 이용 목적: 연결된 보호자에게 가족구성원 위치를 보여 주고 안전 알림을 보내기 위해서입니다. 다른 목적으로 쓰지 않습니다.\n3. 제공: 가족구성원이 연결한 보호자에게만 제공합니다. 제공할 때마다 가족구성원 앱의 맨 위 줄과 알림으로 \"부모님이 지금 내 위치를 보고 있어요\"를 알립니다.\n4. 보유: 개인정보 처리방침에 적은 기간이 지나면 지웁니다.\n5. 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 법령에 따라 약 200일 보관합니다.\n\n## 제6조 (보호자의 의무)\n1. 가족구성원의 안전을 위한 목적으로만 서비스를 사용하고, 가족구성원이 아닌 사람(배우자·연인·직장 동료 등)의 위치를 몰래 확인하는 데 쓰지 않습니다.\n2. 가족구성원의 나이와 성숙도에 맞게 위치 확인의 이유와 방식을 가족구성원과 이야기합니다.\n3. 얻은 위치정보를 제3자에게 공개·전달하지 않습니다.\n\n## 제7조 (운영자의 의무)\n1. 개인위치정보를 목적 밖에 쓰거나 동의 없이 제3자에게 제공하지 않습니다.\n2. 개인위치정보를 안전하게 지키기 위해 기술적·관리적 조치를 합니다.\n3. 개인위치정보 관련 불만·요청은 {{OP_CONTACT}}에서 받고 신속히 처리합니다.\n\n## 제8조 (서비스의 한계)\n1. 위치는 GPS·네트워크 상태에 따라 오차가 있거나 늦을 수 있습니다.\n2. 서비스는 안전을 돕는 보조 수단이며, 사고·실종 등 긴급 상황에서는 **112·119에 먼저 신고**해야 합니다.\n3. 휴대폰 꺼짐·절전·권한 거부·통신 불량으로 위치가 오지 않을 수 있습니다.\n\n## 제9조 (서비스 중단·종료)\n운영자는 점검·장애·사업 사정으로 서비스를 중단할 수 있으며, 미리 알립니다. 종료할 때는 30일 전에 알리고 자료를 지웁니다.\n\n## 제10조 (연결 해제와 탈퇴)\n보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치 관련 자료가 즉시 삭제됩니다.\n\n## 제11조 (손해배상·면책)\n운영자의 고의·과실로 이용자에게 손해가 생기면 법령에 따라 배상합니다. 천재지변·통신사 장애 등 운영자가 통제할 수 없는 사유는 책임이 제한됩니다.\n\n## 제12조 (분쟁 해결)\n위치정보와 관련한 분쟁은 방송미디어통신위원회 또는 개인정보분쟁조정위원회에 조정을 신청할 수 있습니다. 관할 법원은 민사소송법에 따릅니다.\n\n## 부칙\n이 약관은 {{LEGAL_DATE}}부터 시행합니다.\n"};
+const LEGAL_DOCS = {"privacy": "# 길동무 패밀리 개인정보 처리방침\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n{{OP_NAME}}(이하 \"운영자\")는 「개인정보 보호법」 제30조와 「위치정보의 보호 및 이용 등에 관한 법률」(이하 \"위치정보법\")에 따라, \"길동무 패밀리\"(가족구성원용 앱)와 \"길동무\"(부모용 앱)의 가족 기능(이하 \"서비스\")을 이용하는 분의 개인정보와 개인위치정보를 어떻게 처리하는지 알려 드립니다.\n\n## 1. 서비스가 하는 일\n부모(보호자)가 연결한 가족구성원의 휴대폰 위치를 부모에게 보여 주고, 도착·출발·낯선 곳·날씨·배터리 같은 안전 알림과 가족 대화·미션 기능을 제공합니다.\n\n## 2. 처리하는 개인정보와 개인위치정보\n\n| 구분 | 항목 | 처리 목적 | 보유 기간 |\n|---|---|---|---|\n| 가족구성원 위치 | 현재 위치(위도·경도·정확도·시각), 이동 방향 | 부모에게 현재 위치 표시 | 새 위치로 바뀔 때까지(연결을 끊으면 즉시 삭제) |\n| 가족구성원 위치 기록 | 지난 위치 점 | 지난 길 표시, 낯선 곳 판단 | **3일** |\n| 지난 길 | 출발~도착 경로 | 지난 경로 보기 | **7일 · 최대 10개** |\n| 머문 곳 | 30분 넘게 머문 위치 | 낯선 곳 알림 판단 | **30일 · 최대 200개** |\n| 이벤트 | 도착·출발·알림 기록 | 부모에게 알림 기록 표시 | **3일 · 최대 150개** |\n| 동네 이름 | 가족구성원 기기가 위치로 알아낸 시·동 이름 | 부모 화면에 동네 표시 | 위치와 함께(새 위치로 바뀔 때까지) |\n| 기기 상태 | 배터리 잔량·충전 여부 | 배터리 부족 알림 | 최신 값만 보관 |\n| 긴급 호출·데리러 와줘 | 가족구성원이 누른 종류, 누른 시각, 그때의 위치와 가까운 장소 이름 | 보호자에게 알림 | **7일** |\n| 장소 등록 | 부모가 등록한 장소 이름·위치·시각 | 도착·출발 알림 | 부모가 삭제하거나 연결을 끊을 때까지 |\n| 대화 | 가족 대화 글 | 가족 소통 | **7일 · 최대 300개** |\n| 미션·응원문구 | 미션, 응원문구 | 가족 소통 | 최대 100개(미션) · 연결을 끊을 때까지 |\n| 법정대리인 확인 | 보호자 기기 번호, 확인한 시각·버전(\"만 14세 미만이면 법정대리인이며, 가족구성원은 만 13세 이상\" 선언) | 가족구성원 위치를 보기 전 법정대리인 확인 | 보호자 기기가 삭제될 때까지 |\n| 동의 기록 | 가족구성원 기기 번호, 동의 버전·시각 | 보호자·가족구성원 동의 증빙 | 약 400일 |\n| 위치 이용·제공 사실 | 시각, 가족구성원 기기 번호, 보호자 기기 번호, 종류(화면 보기 · 알림). **좌표는 포함하지 않음** | 위치정보법 제16조 의무 이행 | **약 200일(6개월 이상)** — 연결을 끊어도 이 기간은 보관 |\n| 구독 정보 | 구글 Play 구매 토큰, 구독 상태, 이용 기간이 끝나는 시각, 보호자 기기 번호 | 유료 기능(가족구성원 실시간 위치 보기) 이용 자격 확인 | 구독이 끝난 뒤 약 13개월(분쟁·문의 대응) 후 삭제 |\n| 이용 통계 | 날짜별 가입·연결·확인·호출·구독 **횟수**(누가 했는지는 남기지 않음) | 서비스 개선과 운영 | 개인을 식별할 수 없는 통계로 보관 |\n| 기기 식별 | 서비스가 만든 임의의 기기 번호·비밀키, 푸시 알림 토큰 | 기기 연결·알림 전송 | 연결을 끊을 때까지 |\n| 부모가 입력한 주소 | 장소 등록 때 검색한 주소·장소 이름 | 지도 위치 찾기 | 등록 작업 중에만 임시 보관(등록·취소 시 삭제, 쓰다 만 것은 1일 뒤 삭제) |\n\n- 이름, 전화번호, 이메일, 사진 같은 직접 식별정보는 **수집하지 않습니다**. (별명은 보호자가 정하는 이름입니다.)\n- 광고 식별자는 사용하지 않으며, 광고·분석 SDK를 넣지 않습니다.\n\n- **만 13세 이상**만 이용할 수 있습니다. 만 14세 미만 가족구성원은 법정대리인(보호자)의 동의가 필요하며, 가족구성원 위치를 보기 전에 앱에서 이를 확인합니다. 확인 전에는 위치·알림이 보호자에게 제공되지 않습니다.\n\n## 3. 위치를 보내는 주기\n- 평소: 멈춰 있으면 약 5분마다 보냅니다. 움직이는 동안에는 실제로 지나간 길을 보여 주기 위해 약 5초마다 위치를 기록해 약 1분마다 모아 보내며, 통신이 안 되면 휴대폰에 최대 24시간 두었다가 다시 연결될 때 보냅니다(위치 공유를 끄거나 연결을 끊으면 휴대폰에 남은 기록도 지웁니다). 오래 가만히 있고 등록한 장소·약속과 멀리 떨어져 있으면 배터리를 아끼기 위해 약 8분마다 보낼 수 있습니다.\n- **긴급 호출·데리러 와줘**를 누른 뒤 30분 동안은 보호자가 지도를 보지 않아도 빠른 주기(2.5~15초)로 보냅니다.\n- **보호자가 지도를 보고 있는 동안**: 2.5~15초마다 보내 실시간처럼 보여 줍니다(보호자가 화면을 닫으면 곧 평소로 돌아갑니다). 이때 가족구성원 앱의 맨 위 줄과 알림에 \"부모님이 지금 내 위치를 보고 있어요\"가 표시됩니다.\n\n## 4. 개인정보를 제3자에게 제공하는 경우\n- 가족구성원의 위치는 **연결된 보호자에게만** 제공됩니다. 그 밖의 제3자에게 제공하지 않습니다. (법령에 따른 요청이 있는 경우는 제외)\n\n## 5. 처리 위탁 및 국외 이전\n서비스 운영을 위해 아래 사업자의 서비스를 사용합니다. 아래 사업자의 서버는 국외에 있을 수 있습니다.\n\n| 수탁자 | 위탁 업무 | 이전되는 항목 | 비고 |\n|---|---|---|---|\n| Cloudflare, Inc. | 서버 운영, 데이터베이스 보관 | 2항의 서버 보관 항목 전체 | 국외 처리 가능 |\n| Google LLC (Firebase Cloud Messaging) | 푸시 알림 전송 | 푸시 토큰, 알림 문구 | 국외 처리 가능 |\n| Google LLC (Google Play 결제 · Play Developer API) | 유료 구독 결제 처리, 구독 확인 | 구매 토큰(운영자 서버가 구글에 확인) | 카드 등 결제 정보는 구글이 처리하며 운영자는 받지 않습니다. 국외 처리 가능 |\n| Open-Meteo | 날씨·대기질 조회 | 대략의 위치(좌표, 소수 2자리 · 약 1km 단위) | 개인 식별 정보 없음 |\n| OpenFreeMap / OpenStreetMap | 지도 이미지 | 보고 있는 지도 범위 | 개인 식별 정보 없음 |\n| Kakao (로컬 API, 운영자 서버 경유) | 주소·장소 검색 | 검색어 | 보호자가 장소 등록 때 검색한 때만. 같은 검색을 빠르게 하려고 운영자 서버가 검색어와 결과를 최대 90일 임시 저장할 수 있으며, 이용자 식별 정보는 함께 저장하지 않습니다 |\n| 기기 운영체제(안드로이드 위치 변환 기능) | 가족구성원 기기가 위치로 동네 이름을 알아내는 기능 | 기기 안에서 처리되며, 기기 제조사·구글 서비스로 위치가 전달될 수 있습니다 | 운영자 서버를 거치지 않음 |\n\n## 6. 보호자와 가족구성원의 권리\n- 보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치·경로·머문 곳·장소·대화·미션·알림 기록이 **즉시 삭제**됩니다(법정 보관 대상인 6항의 이용·제공 사실 자료는 제외).\n- 가족구성원은 가족구성원 앱 설정에서 위치 공유를 끄거나 동의를 철회할 수 있습니다.\n- 만 14세 미만 가족구성원의 개인정보는 법정대리인(보호자)의 동의를 받아 처리하며, 서비스는 가족구성원 본인의 동의도 함께 받습니다.\n- 열람·정정·삭제·처리정지 요청은 아래 연락처로 하실 수 있습니다. 10일 안에 답변드립니다.\n- 개인위치정보의 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 위치정보법 제16조에 따라 약 200일 보관합니다. 연결을 끊거나 삭제를 요청하셔도 이 자료는 법정 기간 동안 남습니다.\n\n## 7. 파기\n보유 기간이 지나거나 목적을 이룬 개인정보는 지체 없이 삭제합니다. 서버는 10분마다 기간이 지난 기록을 지웁니다. 삭제된 정보는 복구하지 않습니다.\n\n## 8. 안전성 확보 조치\n- 기기와 서버 사이의 통신은 암호화(HTTPS)합니다.\n- 기기별 비밀키로 요청을 확인하고, 연결된 보호자만 해당 가족구성원의 정보를 볼 수 있습니다.\n- 기록은 위 기간이 지나면 자동으로 지웁니다.\n\n## 9. 개인정보 보호책임자 및 문의\n- 책임자: {{OP_MGR}}\n- 연락처: {{OP_CONTACT}}\n- 침해 신고·상담: 개인정보침해신고센터 (privacy.kisa.or.kr, 118), 개인정보분쟁조정위원회 (kopico.go.kr, 1833-6972)\n\n## 10. 변경\n이 방침이 바뀌면 시행 7일 전에 앱과 {{LEGAL_URL}}에 알립니다. 수집 항목이나 위치 보고 방식이 달라지는 중요한 변경은 보호자와 가족구성원의 동의를 다시 받습니다.\n", "terms": "# 길동무 패밀리 위치기반서비스 이용약관\n\n> 시행일: {{LEGAL_DATE}} · 버전 1.0\n\n## 제1조 (목적)\n이 약관은 {{OP_NAME}}가 제공하는 길동무 패밀리 서비스(이하 \"서비스\")의 이용과 관련해 운영자와 이용자(보호자·가족구성원)의 권리와 의무를 정합니다.\n\n## 제2조 (용어)\n1. \"보호자\": 가족구성원을 보호할 법적 권한이 있는 사람으로, 가족구성원 휴대폰과 연결한 사람.\n2. \"가족구성원\": 길동무 패밀리 앱을 쓰며 위치를 알리는 사람.\n3. \"개인위치정보\": 가족구성원의 위치(위도·경도·시각)에 관한 정보.\n4. \"위치기반서비스\": 개인위치정보를 이용해 제공하는 이 서비스의 기능 일체.\n\n## 제3조 (서비스 내용)\n1. 가족구성원의 현재 위치와 지난 길 보기\n2. 장소 등록과 도착·출발·낯선 곳·날씨·배터리 알림, 긴급 호출·데리러 와줘\n3. 가족 대화, 미션, 응원문구\n\n## 제3조의2 (유료 구독)\n1. 가족구성원 앱, 긴급 호출·데리러 와줘 알림은 구독과 관계없이 무료입니다. 보호자 앱에서 가족구성원의 실시간 위치를 보는 기능은 유료 구독이 필요할 수 있습니다. 유료로 바뀌는 시점은 앱과 이 약관으로 미리 알립니다.\n2. 요금은 월 2,900원(부가가치세 포함)이며, 한 달 단위로 결제되는 정기결제입니다(연 단위 요금제는 없습니다). 처음 구독하면 14일 무료 체험이 주어질 수 있으며, **체험 기간이 끝나기 전에 해지하지 않으면 월 2,900원이 자동으로 결제되고 이후 매달 갱신됩니다.**\n3. 결제·해지·환불은 구글 Play 의 정기결제 정책과 구글 Play 설정 > 정기결제에서 처리합니다. 해지해도 이미 결제한 이용 기간이 끝날 때까지는 계속 쓸 수 있습니다.\n4. 운영자는 구독 확인을 위해 구글에서 받은 구매 토큰과 이용 기간만 보관하며 카드 등 결제 정보는 받지 않습니다. 같은 구글 계정으로 다른 기기에서 '구매 복원'을 할 수 있습니다.\n5. 청약철회와 환불은 「전자상거래 등에서의 소비자보호에 관한 법률」과 구글 Play 의 환불 정책에 따릅니다.\n\n## 제4조 (이용 자격과 동의)\n1. 만 14세 미만 가족구성원의 위치를 보는 보호자는 그 가족구성원의 법정대리인(친권자·후견인)이어야 합니다. 가족구성원 위치를 보기 전에 앱에서 \"(만 14세 미만이면) 법정대리인이며 가족구성원은 만 13세 이상이고, 가족구성원에게 알렸다\"는 사항을 확인하며, 확인한 시각이 기록됩니다. 사실과 다르면 이용이 제한되고 그 책임은 보호자에게 있습니다.\n2. 가족구성원 앱을 처음 켤 때 **보호자의 동의와 가족구성원 본인의 동의를 모두** 받습니다. 둘 중 하나라도 없으면 위치 공유는 시작되지 않습니다.\n3. 서비스는 **만 13세 이상**의 가족구성원만 이용할 수 있습니다. 만 12세 이하에 대해서는 제공하지 않습니다.\n4. 동의는 설정에서 언제든지 철회할 수 있습니다. 일부(예: 제3자 제공)만 철회할 수도 있습니다.\n\n## 제5조 (개인위치정보의 수집·이용·제공)\n1. 수집 방법: 가족구성원 휴대폰의 위치 센서(GPS 등)로 앱이 직접 측정합니다.\n2. 이용 목적: 연결된 보호자에게 가족구성원 위치를 보여 주고 안전 알림을 보내기 위해서입니다. 다른 목적으로 쓰지 않습니다.\n3. 제공: 가족구성원이 연결한 보호자에게만 제공합니다. 제공할 때마다 가족구성원 앱의 맨 위 줄과 알림으로 \"부모님이 지금 내 위치를 보고 있어요\"를 알립니다.\n4. 보유: 개인정보 처리방침에 적은 기간이 지나면 지웁니다.\n5. 이용·제공 사실 확인 자료(시각·가족구성원·보호자·종류, 좌표 없음)는 법령에 따라 약 200일 보관합니다.\n\n## 제6조 (보호자의 의무)\n1. 가족구성원의 안전을 위한 목적으로만 서비스를 사용하고, 가족구성원이 아닌 사람(배우자·연인·직장 동료 등)의 위치를 몰래 확인하는 데 쓰지 않습니다.\n2. 가족구성원의 나이와 성숙도에 맞게 위치 확인의 이유와 방식을 가족구성원과 이야기합니다.\n3. 얻은 위치정보를 제3자에게 공개·전달하지 않습니다.\n\n## 제7조 (운영자의 의무)\n1. 개인위치정보를 목적 밖에 쓰거나 동의 없이 제3자에게 제공하지 않습니다.\n2. 개인위치정보를 안전하게 지키기 위해 기술적·관리적 조치를 합니다.\n3. 개인위치정보 관련 불만·요청은 {{OP_CONTACT}}에서 받고 신속히 처리합니다.\n\n## 제8조 (서비스의 한계)\n1. 위치는 GPS·네트워크 상태에 따라 오차가 있거나 늦을 수 있습니다.\n2. 서비스는 안전을 돕는 보조 수단이며, 사고·실종 등 긴급 상황에서는 **112·119에 먼저 신고**해야 합니다.\n3. 휴대폰 꺼짐·절전·권한 거부·통신 불량으로 위치가 오지 않을 수 있습니다.\n\n## 제9조 (서비스 중단·종료)\n운영자는 점검·장애·사업 사정으로 서비스를 중단할 수 있으며, 미리 알립니다. 종료할 때는 30일 전에 알리고 자료를 지웁니다.\n\n## 제10조 (연결 해제와 탈퇴)\n보호자와 가족구성원은 언제든 연결을 끊을 수 있고, 끊으면 해당 가족구성원의 위치 관련 자료가 즉시 삭제됩니다.\n\n## 제11조 (손해배상·면책)\n운영자의 고의·과실로 이용자에게 손해가 생기면 법령에 따라 배상합니다. 천재지변·통신사 장애 등 운영자가 통제할 수 없는 사유는 책임이 제한됩니다.\n\n## 제12조 (분쟁 해결)\n위치정보와 관련한 분쟁은 방송미디어통신위원회 또는 개인정보분쟁조정위원회에 조정을 신청할 수 있습니다. 관할 법원은 민사소송법에 따릅니다.\n\n## 부칙\n이 약관은 {{LEGAL_DATE}}부터 시행합니다.\n"};
 // LEGAL-END
 const escH = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const inlineMd = (t) => escH(t).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -1936,6 +1997,10 @@ async function handle(req, env, url) {
       const n = nl ? nl.n : 0;
       const last = n > 0 && nl && nl.t != null ? nl : null;
       let mtNow = last ? last.mt : 0;
+      if (n > 0 && Array.isArray(body.tr) && body.tr.length) {          // s587: 지나간 길 — 아래에서 '거의 같은 자리'로 일찍 답하기 전에 먼저 담는다(통신이 끊겼다 한꺼번에 와도 시각대로). 다시 보낸 점은 시각으로 거른다
+        const lt = (await DB.prepare('SELECT MAX(t1) m FROM trk WHERE cid=?').bind(cid).first() || {}).m || 0, k = trkClean(body.tr, body.tn, now, lt);
+        if (k) await DB.prepare('INSERT INTO trk(cid,t0,t1,pts) VALUES(?,?,?,?)').bind(cid, k.t0, k.t1, k.pts).run();
+      }
       const wch = n > 0 ? await watchOrCall(DB, cid, now) : null;                   // 실시간 보기(s393): 보는 중이면 보고를 촘촘히 받고 응답에 주기 종류를 실어 준다
       const bt = Number.isFinite(+body.bt) && +body.bt >= 0 && +body.bt <= 100 ? Math.round(+body.bt) : -1, ch = body.ch ? 1 : 0;
       if (last && now - last.t < (wch ? 1200 : 12000) && hav(last.la, last.lo, la, lo) < (wch ? 2 : 8)) return J({ ok: true, linked: n, same: 1, w: watchCode(wch, last.mt, now) });     // 거의 같은 자리 · 방금 보냈다 — 쓰지도 알리지도 않는다
@@ -1976,7 +2041,7 @@ async function handle(req, env, url) {
         if (oq && hav(la, lo, oq.la, oq.lo) <= HERE_M + 60) { hp = oq.id; hn = oq.name; }
         if (hp !== ohp || (dn && dn !== odn)) lset('dn=?,hp=?', [dn || odn, hp]);
         // 이동 이력: 한 점 쌓기(오차가 큰 위치는 건너뜀) + 많이 움직였으면 '이동 중' 활동 줄
-        if (acc <= 150) {
+        if (acc <= 150 && !body.tv) {          // tv 1(새 앱)은 길을 따로(tr) 보낸다
           const cr = await DB.prepare('SELECT la,lo FROM locs WHERE cid=? ORDER BY id DESC LIMIT 1').bind(cid).first();
           if (!cr || hav(cr.la, cr.lo, la, lo) >= Math.max(CRUMB_M, acc)) await DB.prepare('INSERT INTO locs(cid,la,lo,t) VALUES(?,?,?,?)').bind(cid, la, lo, now).run();
         }
@@ -2520,7 +2585,7 @@ async function handle(req, env, url) {
     }
     if (p === '/p/unlink' && m === 'POST') {
       await DB.batch([DB.prepare('DELETE FROM links WHERE cid=? AND pid=?').bind(cid, pid)]);
-      if ((await linkedCount(DB, cid)) === 0) await DB.batch([DB.prepare('DELETE FROM loc WHERE cid=?').bind(cid), DB.prepare('DELETE FROM locs WHERE cid=?').bind(cid), DB.prepare('DELETE FROM routes WHERE cid=?').bind(cid), DB.prepare('DELETE FROM rtst WHERE cid=?').bind(cid), DB.prepare('DELETE FROM cst WHERE cid=?').bind(cid), DB.prepare('DELETE FROM stops WHERE cid=?').bind(cid), DB.prepare('DELETE FROM zt WHERE k LIKE ?').bind(cid + ':%'), DB.prepare('DELETE FROM drafts WHERE cid=?').bind(cid), DB.prepare('DELETE FROM places WHERE cid=?').bind(cid), DB.prepare('DELETE FROM trips WHERE cid=?').bind(cid), DB.prepare('DELETE FROM cheers WHERE cid=?').bind(cid), DB.prepare('DELETE FROM evs WHERE cid=?').bind(cid), DB.prepare('DELETE FROM calls WHERE cid=?').bind(cid)]);
+      if ((await linkedCount(DB, cid)) === 0) await DB.batch([DB.prepare('DELETE FROM loc WHERE cid=?').bind(cid), DB.prepare('DELETE FROM locs WHERE cid=?').bind(cid), DB.prepare('DELETE FROM trk WHERE cid=?').bind(cid), DB.prepare('DELETE FROM routes WHERE cid=?').bind(cid), DB.prepare('DELETE FROM rtst WHERE cid=?').bind(cid), DB.prepare('DELETE FROM cst WHERE cid=?').bind(cid), DB.prepare('DELETE FROM stops WHERE cid=?').bind(cid), DB.prepare('DELETE FROM zt WHERE k LIKE ?').bind(cid + ':%'), DB.prepare('DELETE FROM drafts WHERE cid=?').bind(cid), DB.prepare('DELETE FROM places WHERE cid=?').bind(cid), DB.prepare('DELETE FROM trips WHERE cid=?').bind(cid), DB.prepare('DELETE FROM cheers WHERE cid=?').bind(cid), DB.prepare('DELETE FROM evs WHERE cid=?').bind(cid), DB.prepare('DELETE FROM calls WHERE cid=?').bind(cid)]);
       await bump(DB, cid);
       return J({ ok: true });
     }

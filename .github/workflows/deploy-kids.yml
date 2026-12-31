@@ -1,0 +1,61 @@
+name: Deploy kids worker (gildongmu-kids)
+
+# s587: 키즈 워커를 저장소의 engine/kids-worker.ascii.js 로 바꾼다(전에는 대시보드에 붙여넣었다). 손으로 돌릴 때만.
+#   '코드만' 바꾸는 API 라 바인딩 · 비밀값(LOC_KEY 등) · 크론은 그대로다. 비밀값은 읽지도 바꾸지도 않는다.
+#   안전장치: 시험 전체 통과 · 지금 운영 코드가 저장소에 있던 버전이 아니면(대시보드에서 따로 고침) 멈춘다 · 배포 뒤 코드와 바인딩을 다시 확인.
+#   되돌리기: 대시보드 → gildongmu-kids → 배포 → 이전 버전으로 롤백.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      W: gildongmu-kids
+      F: engine/kids-worker.ascii.js
+      CF_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACC: ${{ secrets.CF_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Tests
+        run: |
+          [ -n "$CF_TOKEN" ] && [ -n "$CF_ACC" ] || { echo "::error::CF_API_TOKEN · CF_ACCOUNT_ID 비밀값이 없다"; exit 1; }
+          for t in test/*.test.mjs; do node --no-warnings "$t" > /tmp/t.log 2>&1 || { tail -30 /tmp/t.log; echo "::error::$t"; exit 1; }; done
+          if LC_ALL=C grep -q -P '[^\x00-\x7F]' "$F"; then echo "::error::ASCII 가 아닌 글자"; exit 1; fi
+          python3 tools/to-ascii.py engine/kids-worker.js /tmp/a.js 2>/dev/null; cmp /tmp/a.js "$F" || { echo "::error::ascii 사본이 옛것"; exit 1; }
+          cp "$F" /tmp/w.mjs && node --check /tmp/w.mjs
+      - name: Deploy (code only) and verify
+        run: |
+          set -e
+          API="https://api.cloudflare.com/client/v4/accounts/$CF_ACC/workers/scripts/$W"
+          binds() { curl -s -m 30 -H "Authorization: Bearer $CF_TOKEN" "$API/settings" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!j.success){console.error(JSON.stringify(j.errors));process.exit(1)}console.log(j.result.bindings.map(x=>x.type+':'+x.name).sort().join('\n'))})"; }
+          live() { curl -s -m 60 -H "Authorization: Bearer $CF_TOKEN" "$API/content/v2" -o /tmp/live.bin -D /tmp/live.h; node tools/live-code.js /tmp/live.bin /tmp/live.h /tmp/live.js; }
+          binds > /tmp/b0
+          INFO=$(live); echo "운영: $INFO"
+          MAIN=$(echo "$INFO" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.parts===1?j.name:'')})")
+          [ -n "$MAIN" ] || { echo "::error::한 파일 워커가 아니다"; exit 1; }
+          norm() { tr -d '\r' | sed -e 's/[[:space:]]*$//' | sha1sum | cut -c1-40; }
+          L=$(norm < /tmp/live.js); N=$(norm < "$F")
+          if [ "$L" = "$N" ]; then echo "이미 같다"; exit 0; fi
+          FOUND=""
+          for C in $(git log --format=%H -n 40 -- "$F"); do [ "$(git show "$C:$F" | norm)" = "$L" ] && { FOUND=$C; break; }; done
+          [ -n "$FOUND" ] || { echo "::error::운영 코드가 저장소의 어느 버전과도 다르다 — 덮어쓰지 않는다"; exit 1; }
+          echo "지금 운영 = $FOUND"
+          cp "$F" "/tmp/$MAIN"
+          curl -s -m 120 -X PUT "$API/content" -H "Authorization: Bearer $CF_TOKEN" -F "metadata={\"main_module\":\"$MAIN\"};type=application/json" -F "$MAIN=@/tmp/$MAIN;filename=$MAIN;type=application/javascript+module" \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!j.success){console.log('::error::'+JSON.stringify(j.errors));process.exit(1)}console.log('배포됨')})"
+          sleep 5; live; [ "$(norm < /tmp/live.js)" = "$N" ] || { echo "::error::운영 코드가 저장소와 다르다"; exit 1; }
+          binds > /tmp/b1; diff /tmp/b0 /tmp/b1 && echo "바인딩 그대로"
+          curl -sf -m 20 https://gildongmu-kids.phg0643.workers.dev/health
